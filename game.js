@@ -6,6 +6,14 @@ const RELAY_URL = "https://goofdeck.3rr0r-d3v.workers.dev";
 const MAX_ROOM_PLAYERS = 8;
 
 let sfxEnabled = true;
+let sfxVolume = 0.75;
+try {
+  const savedVol = localStorage.getItem("goofdeck_sfx_vol");
+  if (savedVol !== null && !Number.isNaN(Number(savedVol))) {
+    sfxVolume = Math.max(0, Math.min(1, Number(savedVol)));
+    if (sfxVolume === 0) sfxEnabled = false;
+  }
+} catch (e) {}
 
 function getRelayWsBase() {
   return RELAY_URL.trim().replace(/\/+$/, "").replace(/^http/i, "ws");
@@ -64,7 +72,7 @@ function playSfx(name, broadcast = true) {
   if (broadcast && net.mode === "host") {
     broadcastToClients({ type: "sfx", name });
   }
-  if (sfxEnabled && typeof SFX !== "undefined") {
+  if (sfxEnabled && sfxVolume > 0 && typeof SFX !== "undefined") {
     SFX.play(name);
   }
 }
@@ -600,7 +608,9 @@ const els = {
   drawPileBtn: document.getElementById("draw-pile-btn"),
   discardPileBtn: document.getElementById("discard-pile-btn"),
   deckBtn: document.getElementById("deck-btn"),
+  sfxWrap: document.getElementById("sfx-wrap"),
   sfxBtn: document.getElementById("sfx-btn"),
+  sfxVol: document.getElementById("sfx-vol"),
   onlineBtn: document.getElementById("online-btn"),
   effectBanner: document.getElementById("effect-banner"),
   battleLog: document.getElementById("battle-log"),
@@ -619,6 +629,10 @@ const els = {
   modalCards: document.getElementById("modal-cards"),
   modalActions: document.getElementById("modal-actions")
 };
+
+if (typeof SFX !== "undefined" && SFX.setVolume) {
+  SFX.setVolume(sfxVolume);
+}
 
 function preloadAllArt() {
   for (let i = 0; i <= 6; i++) {
@@ -671,6 +685,18 @@ function activePlayer() {
 function viewedPlayer() {
   if (net.mode === "solo") return state.players[0];
   return state.players[net.myPlayerIdx] || state.players[0];
+}
+
+function displayedPlayerIdx() {
+  if (net.mode === "solo") return 0;
+  if (state.activePlayerIdx >= 0 && state.activePlayerIdx < state.players.length) {
+    return state.activePlayerIdx;
+  }
+  return net.myPlayerIdx;
+}
+
+function displayedPlayer() {
+  return state.players[displayedPlayerIdx()] || viewedPlayer();
 }
 
 function isMyTurn() {
@@ -767,11 +793,21 @@ function renderRemoteHovers() {
   }
 
   els.remoteHoverBar.innerHTML = "";
-  let handChipCount = 0;
+  const shownHandIdx = displayedPlayerIdx();
+
+  if (shownHandIdx !== net.myPlayerIdx) {
+    const watchingPl = state.players[shownHandIdx];
+    if (watchingPl) {
+      const watchTag = document.createElement("div");
+      watchTag.className = "watching-hand-tag";
+      watchTag.textContent = `watching ${watchingPl.name}'s hand`;
+      els.remoteHoverBar.appendChild(watchTag);
+    }
+  }
 
   Object.keys(net.hoverStates).forEach((key) => {
     const pIdx = Number(key);
-    if (pIdx === net.myPlayerIdx) return;
+    if (pIdx === net.myPlayerIdx || pIdx === shownHandIdx) return;
     const h = net.hoverStates[pIdx];
     const p = state.players[pIdx];
     if (!h || !p || h.scope !== "hand") return;
@@ -785,6 +821,15 @@ function renderRemoteHovers() {
     const mini = document.createElement("div");
     mini.className = "remote-mini-card";
     mini.textContent = def.name;
+
+    const plus = h.level > 1 ? ` +${h.level - 1}` : "";
+    const txt = document.createElement("span");
+    txt.textContent = `${p.name} hovering: ${def.name}${plus}`;
+
+    chip.appendChild(mini);
+    chip.appendChild(txt);
+    els.remoteHoverBar.appendChild(chip);
+
     const imgPath = def.getImage ? def.getImage(p) : def.image;
     if (imgPath) {
       loadArt(imgPath, (workingUrl) => {
@@ -796,22 +841,19 @@ function renderRemoteHovers() {
         mini.appendChild(img);
       });
     }
-
-    const plus = h.level > 1 ? ` +${h.level - 1}` : "";
-    const txt = document.createElement("span");
-    txt.textContent = `${p.name} hovering: ${def.name}${plus}`;
-
-    chip.appendChild(mini);
-    chip.appendChild(txt);
-    els.remoteHoverBar.appendChild(chip);
-    handChipCount += 1;
   });
 
-  if (handChipCount > 0) {
+  if (els.remoteHoverBar.children.length > 0) {
     els.remoteHoverBar.classList.remove("hidden");
   } else {
     els.remoteHoverBar.classList.add("hidden");
   }
+
+  const handCardEls = els.hand.querySelectorAll(".card[data-hand-idx]");
+  handCardEls.forEach((el) => {
+    el.classList.remove("remote-hovered");
+    el.querySelectorAll(".remote-picker-tag").forEach((t) => t.remove());
+  });
 
   const modalCardEls = els.modalCards.querySelectorAll(".card[data-modal-idx]");
   modalCardEls.forEach((el) => {
@@ -825,15 +867,28 @@ function renderRemoteHovers() {
     const h = net.hoverStates[pIdx];
     const p = state.players[pIdx];
     if (!h || !p) return;
-    if (h.scope !== "reward" && h.scope !== "tape") return;
 
-    const targetEl = els.modalCards.querySelector(`.card[data-modal-idx="${h.index}"]`);
-    if (targetEl) {
-      targetEl.classList.add("remote-hovered");
-      const tag = document.createElement("div");
-      tag.className = "remote-picker-tag";
-      tag.textContent = p.name;
-      targetEl.appendChild(tag);
+    if (h.scope === "hand" && pIdx === shownHandIdx && typeof h.index === "number") {
+      const targetEl = els.hand.querySelector(`.card[data-hand-idx="${h.index}"]`);
+      if (targetEl) {
+        targetEl.classList.add("remote-hovered");
+        const tag = document.createElement("div");
+        tag.className = "remote-picker-tag";
+        tag.textContent = p.name;
+        targetEl.appendChild(tag);
+      }
+      return;
+    }
+
+    if (h.scope === "reward" || h.scope === "tape") {
+      const targetEl = els.modalCards.querySelector(`.card[data-modal-idx="${h.index}"]`);
+      if (targetEl) {
+        targetEl.classList.add("remote-hovered");
+        const tag = document.createElement("div");
+        tag.className = "remote-picker-tag";
+        tag.textContent = p.name;
+        targetEl.appendChild(tag);
+      }
     }
   });
 }
@@ -2791,6 +2846,34 @@ function showPileViewer(title, subtitle, cardList) {
   els.modalOverlay.classList.remove("hidden");
 }
 
+function returnToLobby() {
+  if (net.mode !== "host") return;
+  emitHover(null);
+  net.hoverStates = {};
+  state.busy = true;
+  state.pendingTape = null;
+  state.pendingReward = null;
+  state.gameOver = null;
+  log("host returned to lobby (waiting to start...)");
+  syncOnline();
+  showBanner("BACK TO LOBBY", "banner-click");
+
+  net.inLobby = true;
+  net.clients.forEach((c, i) => {
+    c.playerIdx = i + 1;
+  });
+  net.lobbyPlayers = [
+    { name: net.myName, isHost: true, clientId: "host" },
+    ...net.clients.map((c) => ({ name: c.name, isHost: false, clientId: c.clientId }))
+  ];
+  broadcastToClients({
+    type: "lobby",
+    roomCode: net.roomCode,
+    players: net.lobbyPlayers
+  });
+  showOnlineModal();
+}
+
 function showOnlineModal() {
   state.modalMode = "viewer";
   els.modalCustom.innerHTML = "";
@@ -2798,6 +2881,37 @@ function showOnlineModal() {
   els.modalActions.innerHTML = "";
 
   if (net.mode !== "solo" && !net.inLobby) {
+    if (
+      net.mode === "client" &&
+      state.busy &&
+      state.battleLog === "host returned to lobby (waiting to start...)"
+    ) {
+      els.modalTitle.textContent = `room ${net.roomCode}`;
+      els.modalSubtitle.textContent = "host is restarting — waiting for host to start...";
+
+      const list = document.createElement("div");
+      list.className = "lobby-list";
+      net.lobbyPlayers.forEach((lp) => {
+        const pill = document.createElement("div");
+        pill.className = "lobby-player-pill";
+        pill.textContent = `${lp.name}${lp.isHost ? " (host)" : ""}`;
+        list.appendChild(pill);
+      });
+      els.modalCustom.appendChild(list);
+
+      const leaveBtn = document.createElement("button");
+      leaveBtn.className = "modal-btn modal-btn-red";
+      leaveBtn.textContent = "leave room (back to solo)";
+      leaveBtn.onclick = () => {
+        destroyNet();
+        startRunWithNames(["P1"]);
+      };
+      els.modalActions.appendChild(leaveBtn);
+
+      els.modalOverlay.classList.remove("hidden");
+      return;
+    }
+
     els.modalTitle.textContent = `online room: ${net.roomCode}`;
     els.modalSubtitle.textContent =
       net.mode === "host" ? "you are hosting this game" : "connected to host";
@@ -2811,6 +2925,14 @@ function showOnlineModal() {
       list.appendChild(pill);
     });
     els.modalCustom.appendChild(list);
+
+    if (net.mode === "host") {
+      const lobbyBtn = document.createElement("button");
+      lobbyBtn.className = "modal-btn modal-btn-green";
+      lobbyBtn.textContent = "restart / back to lobby (invite more)";
+      lobbyBtn.onclick = returnToLobby;
+      els.modalActions.appendChild(lobbyBtn);
+    }
 
     const leaveBtn = document.createElement("button");
     leaveBtn.className = "modal-btn modal-btn-red";
@@ -2878,8 +3000,12 @@ function showOnlineModal() {
     cancelBtn.textContent = "close room";
     cancelBtn.onclick = () => {
       destroyNet();
-      closeModal();
-      render();
+      if (state.busy) {
+        startRunWithNames(["P1"]);
+      } else {
+        closeModal();
+        render();
+      }
     };
     els.modalActions.appendChild(cancelBtn);
 
@@ -3057,18 +3183,27 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
   const lvl = cardObj.level || 1;
   const plus = lvl > 1 ? ` +${lvl - 1}` : "";
   const descHtml = getCardDesc(cardObj, p, isModalCard, true);
+  const watchingOther =
+    !isModalCard && net.mode !== "solo" && displayedPlayerIdx() !== net.myPlayerIdx;
 
   const div = document.createElement("div");
   div.className = "card";
   div.style.setProperty("--tilt", `${tiltDeg}deg`);
   div._cardObj = cardObj;
+  div._ownerRef = p;
+  if (!isModalCard) div.dataset.handIdx = String(handIndex);
 
   if (def.rarity === "rare") div.classList.add("rarity-rare");
 
   const cantAfford = !isModalCard && p.energy < def.cost;
   const gunSpent = !isModalCard && cardObj.id === "gun" && p.gunFiredThisTurn;
   const notTurn = !isModalCard && !isMyTurn();
-  if (cantAfford || gunSpent || notTurn) div.classList.add("unplayable");
+  if (cantAfford || gunSpent || (notTurn && !watchingOther)) {
+    div.classList.add("unplayable");
+  }
+  if (watchingOther) {
+    div.classList.add("view-only");
+  }
 
   if (lvl > 1) {
     const tapeTag = document.createElement("div");
@@ -3128,7 +3263,7 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
 
   div.appendChild(fallbackBody);
 
-  if (cardObj.id === "gun" && !isModalCard) {
+  if (cardObj.id === "gun" && !isModalCard && !watchingOther) {
     const throwStat = previewAtk(p, 3, getTargetEnemy(), false);
     const throwBtn = document.createElement("button");
     throwBtn.className = "throw-gun-btn";
@@ -3137,9 +3272,9 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
     div.appendChild(throwBtn);
   }
 
-  if (!isModalCard) {
+  if (!isModalCard && !watchingOther) {
     div.onclick = () => playCard(handIndex);
-    div.onmouseenter = () => emitHover({ scope: "hand", cardId: cardObj.id, level: lvl });
+    div.onmouseenter = () => emitHover({ scope: "hand", cardId: cardObj.id, level: lvl, index: handIndex });
     div.onmouseleave = () => emitHover(null);
   }
 
@@ -3147,13 +3282,12 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
 }
 
 function refreshHandCardTexts() {
-  const p = viewedPlayer();
-  if (!p) return;
   const target = getTargetEnemy();
   const cards = els.hand.querySelectorAll(".card");
   cards.forEach((div) => {
     const cardObj = div._cardObj;
-    if (!cardObj) return;
+    const p = div._ownerRef || displayedPlayer();
+    if (!cardObj || !p) return;
     const def = CARD_LIBRARY[cardObj.id];
     const lvl = cardObj.level || 1;
     const plus = lvl > 1 ? ` +${lvl - 1}` : "";
@@ -3313,17 +3447,24 @@ function renderPartyBar() {
   });
 }
 
+function updateSfxUi() {
+  const muted = !sfxEnabled || sfxVolume <= 0;
+  els.sfxBtn.textContent = muted ? "SFX: OFF" : "SFX";
+  els.sfxBtn.classList.toggle("muted", muted);
+  els.sfxWrap.classList.toggle("muted", muted);
+  els.sfxVol.value = String(Math.round((sfxEnabled ? sfxVolume : 0) * 100));
+}
+
 function render() {
   const p = viewedPlayer();
-  if (!p) return;
+  const handPlayer = displayedPlayer();
+  if (!p || !handPlayer) return;
 
   renderEnemies();
   renderPartyBar();
-  renderRemoteHovers();
 
   els.waveNum.textContent = state.wave;
-  els.sfxBtn.textContent = sfxEnabled ? "SFX: ON" : "SFX: OFF";
-  els.sfxBtn.classList.toggle("muted", !sfxEnabled);
+  updateSfxUi();
 
   if (net.mode === "solo") {
     els.onlineBtn.textContent = "ONLINE";
@@ -3357,17 +3498,19 @@ function render() {
 
   const prevScroll = els.handScroll.scrollLeft;
   els.hand.innerHTML = "";
-  const count = p.hand.length;
+  const count = handPlayer.hand.length;
   const handGap = count <= 5 ? 14 : Math.max(-56, -((count - 5) * 16 + 4));
   els.hand.style.setProperty("--hand-gap", `${handGap}px`);
 
   const mid = (count - 1) / 2;
   const tiltStep = count <= 5 ? 1.5 : Math.max(0.35, 6 / count);
-  p.hand.forEach((cardObj, idx) => {
+  handPlayer.hand.forEach((cardObj, idx) => {
     const tilt = (idx - mid) * tiltStep;
-    els.hand.appendChild(buildCardElement(cardObj, idx, false, tilt, p));
+    els.hand.appendChild(buildCardElement(cardObj, idx, false, tilt, handPlayer));
   });
   els.handScroll.scrollLeft = prevScroll;
+
+  renderRemoteHovers();
 }
 
 window.addEventListener("keydown", (e) => {
@@ -3406,8 +3549,26 @@ els.endTurnBtn.onclick = () => {
 
 els.sfxBtn.onclick = () => {
   sfxEnabled = !sfxEnabled;
+  if (sfxEnabled && sfxVolume <= 0) {
+    sfxVolume = 0.5;
+  }
+  if (typeof SFX !== "undefined" && SFX.setVolume) {
+    SFX.setVolume(sfxEnabled ? sfxVolume : 0);
+  }
+  try { localStorage.setItem("goofdeck_sfx_vol", String(sfxEnabled ? sfxVolume : 0)); } catch (e) {}
+  updateSfxUi();
   if (sfxEnabled) playSfx("block", false);
-  render();
+};
+
+els.sfxVol.oninput = () => {
+  const val = Math.max(0, Math.min(1, Number(els.sfxVol.value) / 100));
+  sfxVolume = val;
+  sfxEnabled = val > 0;
+  if (typeof SFX !== "undefined" && SFX.setVolume) {
+    SFX.setVolume(val);
+  }
+  try { localStorage.setItem("goofdeck_sfx_vol", String(val)); } catch (e) {}
+  updateSfxUi();
 };
 
 els.drawPileBtn.onclick = () => {

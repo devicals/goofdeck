@@ -77,7 +77,10 @@
             <span>WAVE <strong id="wave-num">1</strong></span>
           </div>
 
-          <button id="sfx-btn" class="hud-btn sfx-btn" title="toggle sound effects">SFX: ON</button>
+          <div id="sfx-wrap" class="sfx-wrap">
+            <button id="sfx-btn" class="sfx-btn" title="mute/unmute sound effects">SFX</button>
+            <input id="sfx-vol" class="sfx-slider" type="range" min="0" max="100" value="75" title="sfx volume" />
+          </div>
 
           <button id="online-btn" class="hud-btn online-btn" title="online multiplayer">ONLINE</button>
 

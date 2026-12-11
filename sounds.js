@@ -29,6 +29,7 @@ const SFX = (() => {
   const missing = new Set();
   const htmlFallback = {};
   let ctx = null;
+  let masterVolume = 0.75;
 
   function getCtx() {
     if (!ctx) {
@@ -87,13 +88,14 @@ const SFX = (() => {
   function playBuffer(name) {
     const c = getCtx();
     const buf = buffers[name];
-    if (!c || !buf) return;
+    if (!c || !buf || masterVolume <= 0) return;
 
     const src = c.createBufferSource();
     src.buffer = buf;
 
     const gain = c.createGain();
-    gain.gain.value = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.75;
+    const baseVol = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.75;
+    gain.gain.value = Math.max(0, Math.min(1, baseVol * masterVolume));
 
     src.connect(gain);
     gain.connect(c.destination);
@@ -143,7 +145,19 @@ const SFX = (() => {
   SOUND_NAMES.forEach(preload);
 
   return {
+    setVolume(v) {
+      const n = Number(v);
+      if (!Number.isNaN(n)) {
+        masterVolume = Math.max(0, Math.min(1, n));
+      }
+    },
+
+    getVolume() {
+      return masterVolume;
+    },
+
     play(rawName) {
+      if (masterVolume <= 0) return;
       const name = ALIASES[rawName] || rawName;
       if (!name || missing.has(name)) return;
 
@@ -159,7 +173,7 @@ const SFX = (() => {
 
       if (htmlFallback[name]) {
         const clone = htmlFallback[name].cloneNode(true);
-        clone.volume = htmlFallback[name].volume;
+        clone.volume = Math.max(0, Math.min(1, htmlFallback[name].volume * masterVolume));
         clone.play().catch(() => {});
       }
     }
