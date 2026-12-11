@@ -1,10 +1,60 @@
 let uidCounter = 1;
-const loadedImages = new Set();
-const failedImages = new Set();
+const resolvedImages = new Map();
+const pendingImageCallbacks = new Map();
+const missingImages = new Set();
 const PEER_PREFIX = "goofball-cards-room-";
 const MAX_ROOM_PLAYERS = 8;
 
 let sfxEnabled = true;
+
+function loadArt(imgPath, onReady) {
+  if (!imgPath) return;
+  if (resolvedImages.has(imgPath)) {
+    if (onReady) onReady(resolvedImages.get(imgPath));
+    return;
+  }
+  if (missingImages.has(imgPath)) return;
+
+  if (pendingImageCallbacks.has(imgPath)) {
+    if (onReady) pendingImageCallbacks.get(imgPath).push(onReady);
+    return;
+  }
+
+  pendingImageCallbacks.set(imgPath, onReady ? [onReady] : []);
+
+  const altPath = imgPath.endsWith(".PNG")
+    ? imgPath.slice(0, -4) + ".png"
+    : imgPath.endsWith(".png")
+    ? imgPath.slice(0, -4) + ".PNG"
+    : null;
+
+  const finishSuccess = (workingUrl) => {
+    resolvedImages.set(imgPath, workingUrl);
+    const cbs = pendingImageCallbacks.get(imgPath) || [];
+    pendingImageCallbacks.delete(imgPath);
+    cbs.forEach((fn) => fn(workingUrl));
+  };
+
+  const finishFail = () => {
+    missingImages.add(imgPath);
+    pendingImageCallbacks.delete(imgPath);
+  };
+
+  const tryUrl = (url, fallbackUrl) => {
+    const loader = new Image();
+    loader.onload = () => finishSuccess(url);
+    loader.onerror = () => {
+      if (fallbackUrl) {
+        tryUrl(fallbackUrl, null);
+      } else {
+        finishFail();
+      }
+    };
+    loader.src = url;
+  };
+
+  tryUrl(imgPath, altPath);
+}
 
 function playSfx(name, broadcast = true) {
   if (broadcast && net.mode === "host") {
@@ -566,6 +616,24 @@ const els = {
   modalActions: document.getElementById("modal-actions")
 };
 
+function preloadAllArt() {
+  for (let i = 0; i <= 6; i++) {
+    loadArt(`images/gun_${i}.PNG`);
+  }
+  Object.values(CARD_LIBRARY).forEach((def) => {
+    if (def.image) loadArt(def.image);
+  });
+  Object.values(ENEMY_TYPES).forEach((e) => {
+    if (e.image) loadArt(e.image);
+  });
+  loadArt("images/card_blank.PNG", (workingUrl) => {
+    document.querySelectorAll(".pile-card-bg").forEach((el) => {
+      el.src = workingUrl;
+      el.style.display = "";
+    });
+  });
+}
+
 function randomFrom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
@@ -694,17 +762,17 @@ function renderRemoteHovers() {
 
     const mini = document.createElement("div");
     mini.className = "remote-mini-card";
+    mini.textContent = def.name;
     const imgPath = def.getImage ? def.getImage(p) : def.image;
-    if (imgPath && !failedImages.has(imgPath)) {
-      const img = document.createElement("img");
-      img.src = imgPath;
-      img.alt = def.name;
-      img.onerror = () => {
-        mini.textContent = def.name;
-      };
-      mini.appendChild(img);
-    } else {
-      mini.textContent = def.name;
+    if (imgPath) {
+      loadArt(imgPath, (workingUrl) => {
+        if (!mini.isConnected) return;
+        mini.textContent = "";
+        const img = document.createElement("img");
+        img.src = workingUrl;
+        img.alt = def.name;
+        mini.appendChild(img);
+      });
     }
 
     const plus = h.level > 1 ? ` +${h.level - 1}` : "";
@@ -2979,7 +3047,7 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
   div.appendChild(tooltip);
 
   const imgPath = def.getImage ? def.getImage(p) : def.image;
-  if (imgPath && !failedImages.has(imgPath)) {
+  if (imgPath) {
     const imgClip = document.createElement("div");
     imgClip.className = "card-img-clip";
 
@@ -2987,21 +3055,13 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
     fullImg.className = "card-full-img";
     fullImg.alt = def.name;
 
-    if (loadedImages.has(imgPath)) {
-      div.classList.add("has-full-art");
-    } else {
-      fullImg.onload = () => {
-        loadedImages.add(imgPath);
-        div.classList.add("has-full-art");
-      };
-      fullImg.onerror = () => {
-        failedImages.add(imgPath);
-      };
-    }
-    fullImg.src = imgPath;
-
     imgClip.appendChild(fullImg);
     div.appendChild(imgClip);
+
+    loadArt(imgPath, (workingUrl) => {
+      fullImg.src = workingUrl;
+      div.classList.add("has-full-art");
+    });
   }
 
   const fallbackBody = document.createElement("div");
@@ -3154,7 +3214,7 @@ function renderEnemies() {
     }
 
     const imgClip = document.createElement("div");
-    imgClip.className = "enemy-img-clip";
+    imgClip.className = "enemy-img-clip hidden";
     const img = document.createElement("img");
     img.className = "enemy-img";
     img.alt = "enemy";
@@ -3163,28 +3223,16 @@ function renderEnemies() {
     fallback.className = "enemy-fallback";
     fallback.textContent = enemy.typeId;
 
-    if (loadedImages.has(enemy.image)) {
-      fallback.classList.add("hidden");
-      img.src = enemy.image;
-    } else if (failedImages.has(enemy.image)) {
-      imgClip.classList.add("hidden");
-    } else {
-      imgClip.classList.add("hidden");
-      img.onload = () => {
-        loadedImages.add(enemy.image);
-        imgClip.classList.remove("hidden");
-        fallback.classList.add("hidden");
-      };
-      img.onerror = () => {
-        failedImages.add(enemy.image);
-      };
-      img.src = enemy.image;
-    }
-
     imgClip.appendChild(img);
     cardWrap.appendChild(imgClip);
     cardWrap.appendChild(fallback);
     unit.appendChild(cardWrap);
+
+    loadArt(enemy.image, (workingUrl) => {
+      img.src = workingUrl;
+      imgClip.classList.remove("hidden");
+      fallback.classList.add("hidden");
+    });
 
     const dialog = document.createElement("div");
     dialog.className = "enemy-dialog";
@@ -3364,4 +3412,5 @@ els.modalOverlay.onclick = (e) => {
   }
 };
 
+preloadAllArt();
 startNewRun();
