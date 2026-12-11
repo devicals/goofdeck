@@ -4,6 +4,57 @@ const pendingImageCallbacks = new Map();
 const missingImages = new Set();
 const RELAY_URL = "https://goofdeck.3rr0r-d3v.workers.dev";
 const MAX_ROOM_PLAYERS = 8;
+const RECONNECT_MS = 5 * 60 * 1000;
+
+function getClientToken() {
+  try {
+    let tok = localStorage.getItem("goofdeck_client_token");
+    if (!tok) {
+      tok = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem("goofdeck_client_token", tok);
+    }
+    return tok;
+  } catch (e) {
+    return "tok_" + Math.random().toString(36).slice(2);
+  }
+}
+
+const MY_CLIENT_TOKEN = getClientToken();
+
+function saveReconnectInfo(roomCode, name) {
+  try {
+    localStorage.setItem(
+      "goofdeck_reconnect",
+      JSON.stringify({
+        roomCode,
+        name,
+        token: MY_CLIENT_TOKEN,
+        expiresAt: Date.now() + RECONNECT_MS
+      })
+    );
+  } catch (e) {}
+}
+
+function getSavedReconnect() {
+  try {
+    const raw = localStorage.getItem("goofdeck_reconnect");
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || !data.roomCode || !data.name || Date.now() > data.expiresAt) {
+      localStorage.removeItem("goofdeck_reconnect");
+      return null;
+    }
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+function clearReconnectInfo() {
+  try {
+    localStorage.removeItem("goofdeck_reconnect");
+  } catch (e) {}
+}
 
 let sfxEnabled = true;
 let sfxVolume = 0.75;
@@ -567,11 +618,13 @@ const net = {
   mode: "solo",
   ws: null,
   pingTimer: null,
+  staleTimer: null,
   roomCode: "",
   myName: "goofball",
   myPlayerIdx: 0,
   clients: [],
   lobbyPlayers: [],
+  reconnectSlots: {},
   inLobby: false,
   statusMsg: "",
   hoverStates: {},
@@ -611,6 +664,7 @@ const els = {
   sfxWrap: document.getElementById("sfx-wrap"),
   sfxBtn: document.getElementById("sfx-btn"),
   sfxVol: document.getElementById("sfx-vol"),
+  reconnectBtn: document.getElementById("reconnect-btn"),
   onlineBtn: document.getElementById("online-btn"),
   effectBanner: document.getElementById("effect-banner"),
   battleLog: document.getElementById("battle-log"),
@@ -706,7 +760,7 @@ function isMyTurn() {
 }
 
 function livingPlayers() {
-  return state.players.filter((p) => p.hp > 0);
+  return state.players.filter((p) => p.hp > 0 && !p.disconnected);
 }
 
 function livingEnemies() {
@@ -964,11 +1018,26 @@ function syncModalsFromState() {
   }
 }
 
+function updateReconnectBtn() {
+  if (!els.reconnectBtn) return;
+  const saved = getSavedReconnect();
+  if (net.mode === "solo" && saved) {
+    els.reconnectBtn.textContent = `RECONNECT (${saved.roomCode})`;
+    els.reconnectBtn.classList.remove("hidden");
+  } else {
+    els.reconnectBtn.classList.add("hidden");
+  }
+}
+
 function destroyNet(keepStatusMsg = false) {
   const prevStatus = keepStatusMsg ? net.statusMsg : "";
   if (net.pingTimer) {
     clearInterval(net.pingTimer);
     net.pingTimer = null;
+  }
+  if (net.staleTimer) {
+    clearInterval(net.staleTimer);
+    net.staleTimer = null;
   }
   if (net.ws) {
     const oldWs = net.ws;
@@ -984,17 +1053,123 @@ function destroyNet(keepStatusMsg = false) {
   net.myPlayerIdx = 0;
   net.clients = [];
   net.lobbyPlayers = [];
+  net.reconnectSlots = {};
   net.inLobby = false;
   net.statusMsg = prevStatus;
   net.hoverStates = {};
   net.lastSentHover = "";
+  updateReconnectBtn();
 }
 
-function startKeepalive() {
+function startClientKeepalive() {
+  if (net.pingTimer) clearInterval(net.pingTimer);
+  net.pingTimer = setInterval(() => {
+    wsSend({ type: "heartbeat" });
+  }, 10000);
+}
+
+function startHostMaintenance() {
   if (net.pingTimer) clearInterval(net.pingTimer);
   net.pingTimer = setInterval(() => {
     wsSend({ type: "ping" });
   }, 25000);
+
+  if (net.staleTimer) clearInterval(net.staleTimer);
+  net.staleTimer = setInterval(() => {
+    const now = Date.now();
+    Object.keys(net.reconnectSlots).forEach((tok) => {
+      if (now > net.reconnectSlots[tok].expiresAt) {
+        delete net.reconnectSlots[tok];
+      }
+    });
+    const staleClients = net.clients.filter((c) => now - c.lastSeen > 32000);
+    staleClients.forEach((c) => {
+      sendToClient(c.clientId, { type: "joinError", msg: "timed out", _close: true });
+      handleHostClientDisconnect(c.clientId);
+    });
+  }, 8000);
+}
+
+function pruneExpiredReconnectSlots() {
+  const now = Date.now();
+  Object.keys(net.reconnectSlots).forEach((tok) => {
+    if (now > net.reconnectSlots[tok].expiresAt) {
+      delete net.reconnectSlots[tok];
+    }
+  });
+}
+
+function handleHostClientDisconnect(clientId) {
+  const idx = net.clients.findIndex((c) => c.clientId === clientId);
+  if (idx === -1) return;
+  const dropped = net.clients[idx];
+  net.clients.splice(idx, 1);
+  delete net.hoverStates[dropped.playerIdx];
+  broadcastToClients({ type: "hover", playerIdx: dropped.playerIdx, hover: null });
+
+  if (net.inLobby) {
+    net.lobbyPlayers = net.lobbyPlayers.filter((lp) => lp.clientId !== clientId);
+    net.clients.forEach((c, i) => {
+      c.playerIdx = i + 1;
+    });
+    if (dropped.token) {
+      net.reconnectSlots[dropped.token] = {
+        inLobby: true,
+        name: dropped.name,
+        expiresAt: Date.now() + RECONNECT_MS
+      };
+    }
+    broadcastToClients({
+      type: "lobby",
+      roomCode: net.roomCode,
+      players: net.lobbyPlayers
+    });
+    showOnlineModal();
+    return;
+  }
+
+  const p = state.players[dropped.playerIdx];
+  if (!p) return;
+
+  p.disconnected = true;
+  if (dropped.token) {
+    net.reconnectSlots[dropped.token] = {
+      inLobby: false,
+      playerIdx: dropped.playerIdx,
+      name: p.name,
+      wave: state.wave,
+      expiresAt: Date.now() + RECONNECT_MS
+    };
+  }
+
+  state.enemies.forEach((e) => {
+    if (e.hp > 0) rollEnemyMoves(e);
+  });
+
+  log(`${p.name} left the room (can reconnect for 5m)`);
+
+  if (livingPlayers().length === 0) {
+    syncOnline();
+    render();
+    return;
+  }
+
+  if (state.pendingTape && state.pendingTape.playerIdx === dropped.playerIdx) {
+    state.pendingTape = null;
+  }
+
+  if (state.pendingReward && state.pendingReward.playerIdx === dropped.playerIdx) {
+    advanceRewardTurn();
+    return;
+  }
+
+  if (state.activePlayerIdx === dropped.playerIdx) {
+    advanceTurn();
+    return;
+  }
+
+  syncOnline();
+  render();
 }
 
 function hostOnlineRoom(playerName) {
@@ -1018,7 +1193,7 @@ function hostOnlineRoom(playerName) {
   net.myPlayerIdx = 0;
   net.inLobby = true;
   net.statusMsg = "opening room...";
-  net.lobbyPlayers = [{ name: net.myName, isHost: true, clientId: "host" }];
+  net.lobbyPlayers = [{ name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN }];
   showOnlineModal();
 
   const wsUrl = `${getRelayWsBase()}/room/${net.roomCode}?role=host`;
@@ -1027,7 +1202,7 @@ function hostOnlineRoom(playerName) {
 
   ws.onopen = () => {
     net.statusMsg = "";
-    startKeepalive();
+    startHostMaintenance();
     showOnlineModal();
   };
 
@@ -1040,18 +1215,113 @@ function hostOnlineRoom(playerName) {
     }
     if (!data || !data.type) return;
 
+    const existingClient = data._from ? net.clients.find((c) => c.clientId === data._from) : null;
+    if (existingClient) {
+      existingClient.lastSeen = Date.now();
+    }
+
+    if (data.type === "heartbeat") return;
+
+    if (data.type === "leaving") {
+      if (data._from) handleHostClientDisconnect(data._from);
+      return;
+    }
+
     if (data.type === "join") {
       const cid = data._from;
       if (!cid) return;
-      if (!net.inLobby || net.lobbyPlayers.length >= MAX_ROOM_PLAYERS) {
-        sendToClient(cid, { type: "joinError", msg: "room is full or already started", _close: true });
-        return;
-      }
+      pruneExpiredReconnectSlots();
+
+      const tok = data.token || "";
       const cleanName = (data.name || "").trim().slice(0, 14);
       if (!cleanName) {
         sendToClient(cid, { type: "joinError", msg: "enter a name first", _close: true });
         return;
       }
+
+      if (tok) {
+        const activeDup = net.clients.find((c) => c.token === tok);
+        if (activeDup) {
+          const oldCid = activeDup.clientId;
+          activeDup.clientId = cid;
+          activeDup.lastSeen = Date.now();
+          sendToClient(oldCid, { type: "replaced", _close: true });
+
+          if (net.inLobby) {
+            const lp = net.lobbyPlayers.find((item) => item.clientId === oldCid);
+            if (lp) lp.clientId = cid;
+            broadcastToClients({
+              type: "lobby",
+              roomCode: net.roomCode,
+              players: net.lobbyPlayers
+            });
+            showOnlineModal();
+          } else {
+            sendToClient(cid, {
+              type: "start",
+              playerIdx: activeDup.playerIdx,
+              snapshot: getSnapshot()
+            });
+          }
+          return;
+        }
+      }
+
+      const savedSlot = tok ? net.reconnectSlots[tok] : null;
+      if (savedSlot) {
+        delete net.reconnectSlots[tok];
+
+        if (!net.inLobby && !savedSlot.inLobby && typeof savedSlot.playerIdx === "number") {
+          const p = state.players[savedSlot.playerIdx];
+          if (p) {
+            p.disconnected = false;
+            if (savedSlot.wave !== state.wave && p.hp > 0) {
+              p.hp = p.maxHp;
+              p.block = 0;
+              p.fightMaxEnergyBonus = 0;
+              p.nextTurnEnergyPenalty = 0;
+              p.energy = p.baseMaxEnergy;
+              p.snatchUsesThisFight = 0;
+              p.statuses = { stunned: 0, poisoned: 0, annoyed: 0, annoyedAtk: 0, embarrassed: 0 };
+              p.drawPile = shuffle(p.masterDeck.map((c) => makeCard(c.id, c.level)));
+              p.discardPile = [];
+              p.hand = p.hasGun ? [makeCard("gun", 1)] : [];
+              drawCards(p, Math.max(0, 5 - p.hand.length));
+            }
+            net.clients.push({
+              clientId: cid,
+              playerIdx: savedSlot.playerIdx,
+              name: p.name,
+              token: tok,
+              lastSeen: Date.now()
+            });
+            state.enemies.forEach((e) => {
+              if (e.hp > 0) rollEnemyMoves(e);
+            });
+            log(`${p.name} reconnected!`);
+            playSfx("heal");
+            sendToClient(cid, {
+              type: "start",
+              playerIdx: savedSlot.playerIdx,
+              snapshot: getSnapshot()
+            });
+            syncOnline();
+            render();
+            return;
+          }
+        }
+      }
+
+      if (data.reconnect && !net.inLobby) {
+        sendToClient(cid, { type: "joinError", msg: "reconnect window expired (5 mins)", _close: true });
+        return;
+      }
+
+      if (!net.inLobby || net.lobbyPlayers.length >= MAX_ROOM_PLAYERS) {
+        sendToClient(cid, { type: "joinError", msg: "room is full or already started", _close: true });
+        return;
+      }
+
       const duplicate = net.lobbyPlayers.some(
         (lp) => lp.name.toLowerCase() === cleanName.toLowerCase()
       );
@@ -1059,9 +1329,16 @@ function hostOnlineRoom(playerName) {
         sendToClient(cid, { type: "joinError", msg: `name "${cleanName}" is already taken! pick another`, _close: true });
         return;
       }
+
       const pIdx = net.lobbyPlayers.length;
-      net.clients.push({ clientId: cid, playerIdx: pIdx, name: cleanName });
-      net.lobbyPlayers.push({ name: cleanName, isHost: false, clientId: cid });
+      net.clients.push({
+        clientId: cid,
+        playerIdx: pIdx,
+        name: cleanName,
+        token: tok,
+        lastSeen: Date.now()
+      });
+      net.lobbyPlayers.push({ name: cleanName, isHost: false, clientId: cid, token: tok });
       broadcastToClients({
         type: "lobby",
         roomCode: net.roomCode,
@@ -1073,16 +1350,15 @@ function hostOnlineRoom(playerName) {
     }
 
     if (data.type === "hover") {
-      const clientEntry = net.clients.find((c) => c.clientId === data._from);
-      if (!clientEntry) return;
+      if (!existingClient) return;
       if (data.hover) {
-        net.hoverStates[clientEntry.playerIdx] = data.hover;
+        net.hoverStates[existingClient.playerIdx] = data.hover;
       } else {
-        delete net.hoverStates[clientEntry.playerIdx];
+        delete net.hoverStates[existingClient.playerIdx];
       }
       broadcastToClients({
         type: "hover",
-        playerIdx: clientEntry.playerIdx,
+        playerIdx: existingClient.playerIdx,
         hover: data.hover || null
       });
       renderRemoteHovers();
@@ -1090,46 +1366,13 @@ function hostOnlineRoom(playerName) {
     }
 
     if (data.type === "action") {
-      const clientEntry = net.clients.find((c) => c.clientId === data._from);
-      if (!clientEntry) return;
-      handleOnlineClientAction(clientEntry.playerIdx, data);
+      if (!existingClient) return;
+      handleOnlineClientAction(existingClient.playerIdx, data);
       return;
     }
 
     if (data.type === "clientLeft") {
-      const idx = net.clients.findIndex((c) => c.clientId === data._from);
-      if (idx === -1) return;
-      const dropped = net.clients[idx];
-      net.clients.splice(idx, 1);
-      delete net.hoverStates[dropped.playerIdx];
-      broadcastToClients({ type: "hover", playerIdx: dropped.playerIdx, hover: null });
-
-      if (net.inLobby) {
-        net.lobbyPlayers = net.lobbyPlayers.filter((lp) => lp.clientId !== data._from);
-        net.clients.forEach((c, i) => {
-          c.playerIdx = i + 1;
-        });
-        broadcastToClients({
-          type: "lobby",
-          roomCode: net.roomCode,
-          players: net.lobbyPlayers
-        });
-        showOnlineModal();
-      } else {
-        const p = state.players[dropped.playerIdx];
-        if (p) {
-          p.hp = 0;
-          log(`${p.name} disconnected`);
-          if (state.activePlayerIdx === dropped.playerIdx) {
-            advanceTurn();
-          } else if (state.pendingReward && state.pendingReward.playerIdx === dropped.playerIdx) {
-            advanceRewardTurn();
-          } else {
-            syncOnline();
-            render();
-          }
-        }
-      }
+      if (data._from) handleHostClientDisconnect(data._from);
     }
   };
 
@@ -1148,7 +1391,7 @@ function hostOnlineRoom(playerName) {
   };
 }
 
-function joinOnlineRoom(playerName, rawCode) {
+function joinOnlineRoom(playerName, rawCode, isReconnect = false) {
   if (!RELAY_URL || RELAY_URL.includes("YOUR-SUBDOMAIN")) {
     net.statusMsg = "set RELAY_URL at the top of game.js to your Cloudflare Worker URL first";
     showOnlineModal();
@@ -1174,7 +1417,7 @@ function joinOnlineRoom(playerName, rawCode) {
   net.roomCode = code;
   net.mode = "client";
   net.inLobby = true;
-  net.statusMsg = `connecting to ${code}...`;
+  net.statusMsg = isReconnect ? `reconnecting to ${code}...` : `connecting to ${code}...`;
   showOnlineModal();
 
   const wsUrl = `${getRelayWsBase()}/room/${code}?role=client`;
@@ -1182,8 +1425,13 @@ function joinOnlineRoom(playerName, rawCode) {
   net.ws = ws;
 
   ws.onopen = () => {
-    startKeepalive();
-    wsSend({ type: "join", name: net.myName });
+    startClientKeepalive();
+    wsSend({
+      type: "join",
+      name: net.myName,
+      token: MY_CLIENT_TOKEN,
+      reconnect: isReconnect
+    });
   };
 
   ws.onmessage = (evt) => {
@@ -1195,7 +1443,20 @@ function joinOnlineRoom(playerName, rawCode) {
     }
     if (!data || !data.type) return;
 
+    if (data.type === "replaced") {
+      net.statusMsg = "connected on another tab";
+      destroyNet(true);
+      startRunWithNames(["P1"]);
+      return;
+    }
+
     if (data.type === "joinError") {
+      if (
+        data.msg === "room not found" ||
+        data.msg === "reconnect window expired (5 mins)"
+      ) {
+        clearReconnectInfo();
+      }
       net.statusMsg = data.msg;
       destroyNet(true);
       showOnlineModal();
@@ -1203,6 +1464,7 @@ function joinOnlineRoom(playerName, rawCode) {
     }
 
     if (data.type === "hostLeft") {
+      clearReconnectInfo();
       net.statusMsg = "host closed the room";
       destroyNet(true);
       showOnlineModal();
@@ -1213,6 +1475,7 @@ function joinOnlineRoom(playerName, rawCode) {
       net.roomCode = data.roomCode;
       net.lobbyPlayers = data.players;
       net.statusMsg = "";
+      saveReconnectInfo(net.roomCode, net.myName);
       showOnlineModal();
       return;
     }
@@ -1221,6 +1484,7 @@ function joinOnlineRoom(playerName, rawCode) {
       net.myPlayerIdx = data.playerIdx;
       net.inLobby = false;
       net.hoverStates = {};
+      saveReconnectInfo(net.roomCode, net.myName);
       closeModal();
       applySnapshot(data.snapshot);
       return;
@@ -1277,6 +1541,16 @@ function joinOnlineRoom(playerName, rawCode) {
   };
 }
 
+function reconnectOnlineRoom() {
+  const saved = getSavedReconnect();
+  if (!saved) {
+    updateReconnectBtn();
+    showOnlineModal();
+    return;
+  }
+  joinOnlineRoom(saved.name, saved.roomCode, true);
+}
+
 function sendClientAction(payload) {
   if (net.mode === "client") {
     wsSend({ type: "action", ...payload });
@@ -1324,6 +1598,7 @@ function startOnlineRunFromHost() {
   if (net.mode !== "host") return;
   net.inLobby = false;
   net.hoverStates = {};
+  net.reconnectSlots = {};
   const names = net.lobbyPlayers.map((lp) => lp.name);
   startRunWithNames(names);
 
@@ -1351,6 +1626,7 @@ function createPlayer(name) {
     gunBullets: 0,
     gunFiredThisTurn: false,
     snatchUsesThisFight: 0,
+    disconnected: false,
     statuses: {
       stunned: 0,
       poisoned: 0,
@@ -1384,7 +1660,7 @@ function rollEnemyLevel(waveNum) {
 function createEnemy(typeId, idx, waveNum) {
   const tmpl = ENEMY_TYPES[typeId];
   const level = rollEnemyLevel(waveNum);
-  const playerCount = Math.max(1, state.players.length);
+  const playerCount = Math.max(1, livingPlayers().length || state.players.length);
   const levelHp = Math.round(tmpl.maxHp * (1 + (level - 1) * 0.25));
   const playerHpMult = 1 + (playerCount - 1) * 0.8;
   const hp = Math.max(10, Math.round(levelHp * playerHpMult));
@@ -1523,7 +1799,8 @@ function startRunWithNames(names) {
 
 function startNewRun() {
   if (net.mode === "host") {
-    startRunWithNames(state.players.map((p) => p.name));
+    const keepNames = state.players.filter((p) => !p.disconnected).map((p) => p.name);
+    startRunWithNames(keepNames.length > 0 ? keepNames : [net.myName]);
     syncOnline();
     return;
   }
@@ -1538,6 +1815,7 @@ function startBattle(waveNum) {
   net.hoverStates = {};
 
   state.players.forEach((p) => {
+    if (p.disconnected) return;
     p.hp = p.maxHp;
     p.block = 0;
     p.fightMaxEnergyBonus = 0;
@@ -1562,7 +1840,7 @@ function startBattle(waveNum) {
   state.enemies = spawnWaveEnemies(waveNum);
   state.targetEnemyIdx = 0;
 
-  const firstAlive = state.players.findIndex((p) => p.hp > 0);
+  const firstAlive = state.players.findIndex((p) => p.hp > 0 && !p.disconnected);
   state.activePlayerIdx = firstAlive === -1 ? 0 : firstAlive;
   log(`wave ${state.wave} started`);
   beginPlayerTurn();
@@ -1574,7 +1852,7 @@ function getEffectiveMaxEnergy(p) {
 
 function beginPlayerTurn() {
   const p = activePlayer();
-  if (!p || p.hp <= 0) {
+  if (!p || p.hp <= 0 || p.disconnected) {
     advanceTurn();
     return;
   }
@@ -2334,7 +2612,7 @@ function openDuctTapeModal(p, tapeLevel, pairIds, canPick) {
 
 function finishPlayerTurn(wasStunned = false) {
   const p = activePlayer();
-  if (!wasStunned && p && p.hp > 0) {
+  if (!wasStunned && p && p.hp > 0 && !p.disconnected) {
     const potatoes = p.hand.filter((c) => c.id === "hot_potato");
     if (potatoes.length > 0) {
       let burn = 0;
@@ -2353,7 +2631,7 @@ function finishPlayerTurn(wasStunned = false) {
     }
   }
 
-  if (p && p.hp > 0) {
+  if (p && p.hp > 0 && !p.disconnected) {
     const kept = [];
     for (const c of p.hand) {
       if (CARD_LIBRARY[c.id].retain) {
@@ -2373,7 +2651,10 @@ function finishPlayerTurn(wasStunned = false) {
 
 function advanceTurn() {
   let nextIdx = state.activePlayerIdx + 1;
-  while (nextIdx < state.players.length && state.players[nextIdx].hp <= 0) {
+  while (
+    nextIdx < state.players.length &&
+    (state.players[nextIdx].hp <= 0 || state.players[nextIdx].disconnected)
+  ) {
     nextIdx += 1;
   }
 
@@ -2461,7 +2742,7 @@ function runEnemyPhase() {
     const tmpl = ENEMY_TYPES[enemy.typeId];
     for (const p of livingPlayers()) {
       for (let a = 0; a < enemy.attacksPerPlayer; a++) {
-        if (enemy.hp <= 0 || p.hp <= 0) break;
+        if (enemy.hp <= 0 || p.hp <= 0 || p.disconnected) break;
 
         if (enemy.cards.length > 0 && Math.random() < 0.35) {
           const idx = Math.floor(Math.random() * enemy.cards.length);
@@ -2611,7 +2892,7 @@ function runEnemyPhase() {
     if (e.hp > 0) rollEnemyMoves(e);
   });
 
-  const firstAlive = state.players.findIndex((p) => p.hp > 0);
+  const firstAlive = state.players.findIndex((p) => p.hp > 0 && !p.disconnected);
   state.activePlayerIdx = firstAlive;
   beginPlayerTurn();
 }
@@ -2703,7 +2984,10 @@ function rollRewardChoices() {
 
 function startRewardQueue(startIdx) {
   let idx = startIdx;
-  while (idx < state.players.length && state.players[idx].hp <= 0) {
+  while (
+    idx < state.players.length &&
+    (state.players[idx].hp <= 0 || state.players[idx].disconnected)
+  ) {
     idx += 1;
   }
 
@@ -2850,6 +3134,7 @@ function returnToLobby() {
   if (net.mode !== "host") return;
   emitHover(null);
   net.hoverStates = {};
+  net.reconnectSlots = {};
   state.busy = true;
   state.pendingTape = null;
   state.pendingReward = null;
@@ -2863,8 +3148,8 @@ function returnToLobby() {
     c.playerIdx = i + 1;
   });
   net.lobbyPlayers = [
-    { name: net.myName, isHost: true, clientId: "host" },
-    ...net.clients.map((c) => ({ name: c.name, isHost: false, clientId: c.clientId }))
+    { name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN },
+    ...net.clients.map((c) => ({ name: c.name, isHost: false, clientId: c.clientId, token: c.token }))
   ];
   broadcastToClients({
     type: "lobby",
@@ -2903,6 +3188,8 @@ function showOnlineModal() {
       leaveBtn.className = "modal-btn modal-btn-red";
       leaveBtn.textContent = "leave room (back to solo)";
       leaveBtn.onclick = () => {
+        saveReconnectInfo(net.roomCode, net.myName);
+        wsSend({ type: "leaving" });
         destroyNet();
         startRunWithNames(["P1"]);
       };
@@ -2921,7 +3208,8 @@ function showOnlineModal() {
     state.players.forEach((p, idx) => {
       const pill = document.createElement("div");
       pill.className = "lobby-player-pill";
-      pill.textContent = `${p.name}${idx === net.myPlayerIdx ? " (you)" : ""}`;
+      const dcTag = p.disconnected ? " (dc)" : "";
+      pill.textContent = `${p.name}${idx === net.myPlayerIdx ? " (you)" : ""}${dcTag}`;
       list.appendChild(pill);
     });
     els.modalCustom.appendChild(list);
@@ -2938,6 +3226,10 @@ function showOnlineModal() {
     leaveBtn.className = "modal-btn modal-btn-red";
     leaveBtn.textContent = "leave room (back to solo)";
     leaveBtn.onclick = () => {
+      if (net.mode === "client") {
+        saveReconnectInfo(net.roomCode, net.myName);
+        wsSend({ type: "leaving" });
+      }
       destroyNet();
       startRunWithNames(["P1"]);
     };
@@ -3038,6 +3330,8 @@ function showOnlineModal() {
     leaveBtn.className = "modal-btn modal-btn-red";
     leaveBtn.textContent = "cancel";
     leaveBtn.onclick = () => {
+      saveReconnectInfo(net.roomCode, net.myName);
+      wsSend({ type: "leaving" });
       destroyNet();
       closeModal();
       render();
@@ -3050,6 +3344,16 @@ function showOnlineModal() {
 
   els.modalTitle.textContent = "online multiplayer";
   els.modalSubtitle.textContent = "host a room for a join code, or join a friend's code";
+
+  const saved = getSavedReconnect();
+  if (saved) {
+    const minsLeft = Math.max(1, Math.ceil((saved.expiresAt - Date.now()) / 60000));
+    const recBtn = document.createElement("button");
+    recBtn.className = "modal-btn modal-btn-green";
+    recBtn.textContent = `reconnect to ${saved.roomCode} as ${saved.name} (${minsLeft}m left)`;
+    recBtn.onclick = reconnectOnlineRoom;
+    els.modalCustom.appendChild(recBtn);
+  }
 
   const nameRow = document.createElement("div");
   nameRow.className = "lobby-row";
@@ -3076,7 +3380,7 @@ function showOnlineModal() {
   const joinBtn = document.createElement("button");
   joinBtn.className = "modal-btn";
   joinBtn.textContent = "join room";
-  joinBtn.onclick = () => joinOnlineRoom(nameInput.value, codeInput.value);
+  joinBtn.onclick = () => joinOnlineRoom(nameInput.value, codeInput.value, false);
   joinRow.appendChild(codeInput);
   joinRow.appendChild(joinBtn);
   els.modalCustom.appendChild(joinRow);
@@ -3439,10 +3743,14 @@ function renderPartyBar() {
   state.players.forEach((p, idx) => {
     const chip = document.createElement("div");
     chip.className = "party-chip";
-    if (idx === state.activePlayerIdx) chip.classList.add("active");
+    if (idx === state.activePlayerIdx && !p.disconnected) chip.classList.add("active");
     if (p.hp <= 0) chip.classList.add("dead");
+    if (p.disconnected) chip.classList.add("dc");
     const youTag = net.mode !== "solo" && idx === net.myPlayerIdx ? " (you)" : "";
-    chip.textContent = `${p.name}${youTag}: ${p.hp}/${p.maxHp} HP • ${p.block} BLK`;
+    const statusText = p.disconnected
+      ? "left (can reconnect)"
+      : `${p.hp}/${p.maxHp} HP • ${p.block} BLK`;
+    chip.textContent = `${p.name}${youTag}: ${statusText}`;
     els.partyBar.appendChild(chip);
   });
 }
@@ -3462,6 +3770,7 @@ function render() {
 
   renderEnemies();
   renderPartyBar();
+  updateReconnectBtn();
 
   els.waveNum.textContent = state.wave;
   updateSfxUi();
@@ -3512,6 +3821,24 @@ function render() {
 
   renderRemoteHovers();
 }
+
+function handleTabClose() {
+  if (net.mode === "client" && net.ws && net.ws.readyState === WebSocket.OPEN) {
+    saveReconnectInfo(net.roomCode, net.myName);
+    wsSend({ type: "leaving" });
+    try { net.ws.close(1000, "tab closed"); } catch (e) {}
+  } else if (net.mode === "host" && net.ws && net.ws.readyState === WebSocket.OPEN) {
+    try { net.ws.close(1000, "host closed"); } catch (e) {}
+  }
+}
+
+window.addEventListener("pagehide", handleTabClose);
+window.addEventListener("beforeunload", handleTabClose);
+window.addEventListener("storage", (e) => {
+  if (e.key === "goofdeck_reconnect") {
+    updateReconnectBtn();
+  }
+});
 
 window.addEventListener("keydown", (e) => {
   const tag = document.activeElement ? document.activeElement.tagName : "";
@@ -3602,6 +3929,8 @@ els.deckBtn.onclick = () => {
     fullDeck
   );
 };
+
+els.reconnectBtn.onclick = reconnectOnlineRoom;
 
 els.onlineBtn.onclick = () => {
   net.statusMsg = "";
