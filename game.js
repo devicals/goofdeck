@@ -2,10 +2,14 @@ let uidCounter = 1;
 const resolvedImages = new Map();
 const pendingImageCallbacks = new Map();
 const missingImages = new Set();
-const PEER_PREFIX = "goofball-cards-room-";
+const RELAY_URL = "https://goofdeck.3rr0r-d3v.workers.dev";
 const MAX_ROOM_PLAYERS = 8;
 
 let sfxEnabled = true;
+
+function getRelayWsBase() {
+  return RELAY_URL.trim().replace(/\/+$/, "").replace(/^http/i, "ws");
+}
 
 function loadArt(imgPath, onReady) {
   if (!imgPath) return;
@@ -553,11 +557,11 @@ const ENEMY_COMMON_LINES = {
 
 const net = {
   mode: "solo",
-  peer: null,
+  ws: null,
+  pingTimer: null,
   roomCode: "",
   myName: "goofball",
   myPlayerIdx: 0,
-  hostConn: null,
   clients: [],
   lobbyPlayers: [],
   inLobby: false,
@@ -719,6 +723,24 @@ function showBanner(text, type, broadcast = true) {
   }
 }
 
+function wsSend(payload) {
+  if (net.ws && net.ws.readyState === WebSocket.OPEN) {
+    net.ws.send(JSON.stringify(payload));
+  }
+}
+
+function sendToClient(clientId, payload) {
+  if (net.mode === "host") {
+    wsSend({ ...payload, _to: clientId });
+  }
+}
+
+function broadcastToClients(payload) {
+  if (net.mode === "host") {
+    wsSend(payload);
+  }
+}
+
 function emitHover(hoverData) {
   if (net.mode === "solo") return;
   const serialized = JSON.stringify(hoverData || null);
@@ -733,8 +755,8 @@ function emitHover(hoverData) {
     }
     broadcastToClients({ type: "hover", playerIdx: 0, hover: hoverData || null });
     renderRemoteHovers();
-  } else if (net.mode === "client" && net.hostConn && net.hostConn.open) {
-    net.hostConn.send({ type: "hover", hover: hoverData || null });
+  } else if (net.mode === "client") {
+    wsSend({ type: "hover", hover: hoverData || null });
   }
 }
 
@@ -830,14 +852,6 @@ function getSnapshot() {
   };
 }
 
-function broadcastToClients(payload) {
-  net.clients.forEach((c) => {
-    if (c.conn && c.conn.open) {
-      c.conn.send(payload);
-    }
-  });
-}
-
 function syncOnline() {
   if (net.mode === "host") {
     broadcastToClients({ type: "sync", snapshot: getSnapshot() });
@@ -895,22 +909,24 @@ function syncModalsFromState() {
   }
 }
 
-function destroyPeer(keepStatusMsg = false) {
+function destroyNet(keepStatusMsg = false) {
   const prevStatus = keepStatusMsg ? net.statusMsg : "";
-  net.clients.forEach((c) => {
-    try { c.conn.close(); } catch (e) {}
-  });
-  if (net.hostConn) {
-    try { net.hostConn.close(); } catch (e) {}
+  if (net.pingTimer) {
+    clearInterval(net.pingTimer);
+    net.pingTimer = null;
   }
-  if (net.peer) {
-    try { net.peer.destroy(); } catch (e) {}
+  if (net.ws) {
+    const oldWs = net.ws;
+    net.ws = null;
+    oldWs.onopen = null;
+    oldWs.onmessage = null;
+    oldWs.onclose = null;
+    oldWs.onerror = null;
+    try { oldWs.close(); } catch (e) {}
   }
   net.mode = "solo";
-  net.peer = null;
   net.roomCode = "";
   net.myPlayerIdx = 0;
-  net.hostConn = null;
   net.clients = [];
   net.lobbyPlayers = [];
   net.inLobby = false;
@@ -919,9 +935,16 @@ function destroyPeer(keepStatusMsg = false) {
   net.lastSentHover = "";
 }
 
+function startKeepalive() {
+  if (net.pingTimer) clearInterval(net.pingTimer);
+  net.pingTimer = setInterval(() => {
+    wsSend({ type: "ping" });
+  }, 25000);
+}
+
 function hostOnlineRoom(playerName) {
-  if (typeof Peer === "undefined") {
-    net.statusMsg = "could not load PeerJS (check internet)";
+  if (!RELAY_URL || RELAY_URL.includes("YOUR-SUBDOMAIN")) {
+    net.statusMsg = "set RELAY_URL at the top of game.js to your Cloudflare Worker URL first";
     showOnlineModal();
     return;
   }
@@ -933,91 +956,93 @@ function hostOnlineRoom(playerName) {
     return;
   }
 
-  destroyPeer();
+  destroyNet();
   net.myName = cleanHost;
   net.roomCode = makeRoomCode();
   net.mode = "host";
   net.myPlayerIdx = 0;
   net.inLobby = true;
   net.statusMsg = "opening room...";
-  net.lobbyPlayers = [{ name: net.myName, isHost: true, peerId: "host" }];
+  net.lobbyPlayers = [{ name: net.myName, isHost: true, clientId: "host" }];
   showOnlineModal();
 
-  net.peer = new Peer(PEER_PREFIX + net.roomCode);
+  const wsUrl = `${getRelayWsBase()}/room/${net.roomCode}?role=host`;
+  const ws = new WebSocket(wsUrl);
+  net.ws = ws;
 
-  net.peer.on("open", () => {
+  ws.onopen = () => {
     net.statusMsg = "";
+    startKeepalive();
     showOnlineModal();
-  });
+  };
 
-  net.peer.on("error", (err) => {
-    net.statusMsg = `error: ${err.type || err.message}`;
-    showOnlineModal();
-  });
+  ws.onmessage = (evt) => {
+    let data;
+    try {
+      data = JSON.parse(evt.data);
+    } catch (e) {
+      return;
+    }
+    if (!data || !data.type) return;
 
-  net.peer.on("connection", (conn) => {
-    conn.on("data", (data) => {
-      if (!data || !data.type) return;
-
-      if (data.type === "join") {
-        if (!net.inLobby || net.lobbyPlayers.length >= MAX_ROOM_PLAYERS) {
-          conn.send({ type: "joinError", msg: "room is full or already started" });
-          setTimeout(() => conn.close(), 300);
-          return;
-        }
-        const cleanName = (data.name || "").trim().slice(0, 14);
-        if (!cleanName) {
-          conn.send({ type: "joinError", msg: "enter a name first" });
-          setTimeout(() => conn.close(), 300);
-          return;
-        }
-        const duplicate = net.lobbyPlayers.some(
-          (lp) => lp.name.toLowerCase() === cleanName.toLowerCase()
-        );
-        if (duplicate) {
-          conn.send({ type: "joinError", msg: `name "${cleanName}" is already taken! pick another` });
-          setTimeout(() => conn.close(), 300);
-          return;
-        }
-        const pIdx = net.lobbyPlayers.length;
-        net.clients.push({ peerId: conn.peer, conn, playerIdx: pIdx, name: cleanName });
-        net.lobbyPlayers.push({ name: cleanName, isHost: false, peerId: conn.peer });
-        broadcastToClients({
-          type: "lobby",
-          roomCode: net.roomCode,
-          players: net.lobbyPlayers
-        });
-        playSfx("heal", false);
-        showOnlineModal();
+    if (data.type === "join") {
+      const cid = data._from;
+      if (!cid) return;
+      if (!net.inLobby || net.lobbyPlayers.length >= MAX_ROOM_PLAYERS) {
+        sendToClient(cid, { type: "joinError", msg: "room is full or already started", _close: true });
         return;
       }
-
-      if (data.type === "hover") {
-        const clientEntry = net.clients.find((c) => c.peerId === conn.peer);
-        if (!clientEntry) return;
-        if (data.hover) {
-          net.hoverStates[clientEntry.playerIdx] = data.hover;
-        } else {
-          delete net.hoverStates[clientEntry.playerIdx];
-        }
-        broadcastToClients({
-          type: "hover",
-          playerIdx: clientEntry.playerIdx,
-          hover: data.hover || null
-        });
-        renderRemoteHovers();
+      const cleanName = (data.name || "").trim().slice(0, 14);
+      if (!cleanName) {
+        sendToClient(cid, { type: "joinError", msg: "enter a name first", _close: true });
         return;
       }
-
-      if (data.type === "action") {
-        const clientEntry = net.clients.find((c) => c.peerId === conn.peer);
-        if (!clientEntry) return;
-        handleOnlineClientAction(clientEntry.playerIdx, data);
+      const duplicate = net.lobbyPlayers.some(
+        (lp) => lp.name.toLowerCase() === cleanName.toLowerCase()
+      );
+      if (duplicate) {
+        sendToClient(cid, { type: "joinError", msg: `name "${cleanName}" is already taken! pick another`, _close: true });
+        return;
       }
-    });
+      const pIdx = net.lobbyPlayers.length;
+      net.clients.push({ clientId: cid, playerIdx: pIdx, name: cleanName });
+      net.lobbyPlayers.push({ name: cleanName, isHost: false, clientId: cid });
+      broadcastToClients({
+        type: "lobby",
+        roomCode: net.roomCode,
+        players: net.lobbyPlayers
+      });
+      playSfx("heal", false);
+      showOnlineModal();
+      return;
+    }
 
-    conn.on("close", () => {
-      const idx = net.clients.findIndex((c) => c.peerId === conn.peer);
+    if (data.type === "hover") {
+      const clientEntry = net.clients.find((c) => c.clientId === data._from);
+      if (!clientEntry) return;
+      if (data.hover) {
+        net.hoverStates[clientEntry.playerIdx] = data.hover;
+      } else {
+        delete net.hoverStates[clientEntry.playerIdx];
+      }
+      broadcastToClients({
+        type: "hover",
+        playerIdx: clientEntry.playerIdx,
+        hover: data.hover || null
+      });
+      renderRemoteHovers();
+      return;
+    }
+
+    if (data.type === "action") {
+      const clientEntry = net.clients.find((c) => c.clientId === data._from);
+      if (!clientEntry) return;
+      handleOnlineClientAction(clientEntry.playerIdx, data);
+      return;
+    }
+
+    if (data.type === "clientLeft") {
+      const idx = net.clients.findIndex((c) => c.clientId === data._from);
       if (idx === -1) return;
       const dropped = net.clients[idx];
       net.clients.splice(idx, 1);
@@ -1025,7 +1050,7 @@ function hostOnlineRoom(playerName) {
       broadcastToClients({ type: "hover", playerIdx: dropped.playerIdx, hover: null });
 
       if (net.inLobby) {
-        net.lobbyPlayers = net.lobbyPlayers.filter((lp) => lp.peerId !== conn.peer);
+        net.lobbyPlayers = net.lobbyPlayers.filter((lp) => lp.clientId !== data._from);
         net.clients.forEach((c, i) => {
           c.playerIdx = i + 1;
         });
@@ -1050,13 +1075,27 @@ function hostOnlineRoom(playerName) {
           }
         }
       }
-    });
-  });
+    }
+  };
+
+  ws.onerror = () => {
+    net.statusMsg = "could not connect to relay worker";
+    destroyNet(true);
+    showOnlineModal();
+  };
+
+  ws.onclose = () => {
+    if (net.mode === "host") {
+      net.statusMsg = "room connection closed";
+      destroyNet(true);
+      showOnlineModal();
+    }
+  };
 }
 
 function joinOnlineRoom(playerName, rawCode) {
-  if (typeof Peer === "undefined") {
-    net.statusMsg = "could not load PeerJS (check internet)";
+  if (!RELAY_URL || RELAY_URL.includes("YOUR-SUBDOMAIN")) {
+    net.statusMsg = "set RELAY_URL at the top of game.js to your Cloudflare Worker URL first";
     showOnlineModal();
     return;
   }
@@ -1075,7 +1114,7 @@ function joinOnlineRoom(playerName, rawCode) {
     return;
   }
 
-  destroyPeer();
+  destroyNet();
   net.myName = cleanName;
   net.roomCode = code;
   net.mode = "client";
@@ -1083,106 +1122,109 @@ function joinOnlineRoom(playerName, rawCode) {
   net.statusMsg = `connecting to ${code}...`;
   showOnlineModal();
 
-  net.peer = new Peer();
+  const wsUrl = `${getRelayWsBase()}/room/${code}?role=client`;
+  const ws = new WebSocket(wsUrl);
+  net.ws = ws;
 
-  net.peer.on("open", () => {
-    const conn = net.peer.connect(PEER_PREFIX + code, { reliable: true });
-    net.hostConn = conn;
+  ws.onopen = () => {
+    startKeepalive();
+    wsSend({ type: "join", name: net.myName });
+  };
 
-    conn.on("open", () => {
-      net.statusMsg = "joined! waiting for host...";
-      conn.send({ type: "join", name: net.myName });
+  ws.onmessage = (evt) => {
+    let data;
+    try {
+      data = JSON.parse(evt.data);
+    } catch (e) {
+      return;
+    }
+    if (!data || !data.type) return;
+
+    if (data.type === "joinError") {
+      net.statusMsg = data.msg;
+      destroyNet(true);
       showOnlineModal();
-    });
+      return;
+    }
 
-    conn.on("data", (data) => {
-      if (!data || !data.type) return;
-
-      if (data.type === "joinError") {
-        net.statusMsg = data.msg;
-        destroyPeer(true);
-        showOnlineModal();
-        return;
-      }
-
-      if (data.type === "lobby") {
-        net.roomCode = data.roomCode;
-        net.lobbyPlayers = data.players;
-        net.statusMsg = "";
-        showOnlineModal();
-        return;
-      }
-
-      if (data.type === "start") {
-        net.myPlayerIdx = data.playerIdx;
-        net.inLobby = false;
-        net.hoverStates = {};
-        closeModal();
-        applySnapshot(data.snapshot);
-        return;
-      }
-
-      if (data.type === "sync") {
-        applySnapshot(data.snapshot);
-        return;
-      }
-
-      if (data.type === "hover") {
-        if (data.playerIdx === net.myPlayerIdx) return;
-        if (data.hover) {
-          net.hoverStates[data.playerIdx] = data.hover;
-        } else {
-          delete net.hoverStates[data.playerIdx];
-        }
-        renderRemoteHovers();
-        return;
-      }
-
-      if (data.type === "banner") {
-        showBanner(data.text, data.bannerType, false);
-        return;
-      }
-
-      if (data.type === "sfx") {
-        playSfx(data.name, false);
-        return;
-      }
-
-      if (data.type === "fx") {
-        triggerScreenFx(data.fxClass, data.shakeType, false);
-        return;
-      }
-
-      if (data.type === "float") {
-        spawnFloatText(data.text, data.styleClass, false);
-      }
-    });
-
-    conn.on("close", () => {
-      if (net.mode === "client") {
-        net.statusMsg = "disconnected from host";
-        destroyPeer(true);
-        showOnlineModal();
-      }
-    });
-
-    conn.on("error", () => {
-      net.statusMsg = "connection failed";
-      destroyPeer(true);
+    if (data.type === "hostLeft") {
+      net.statusMsg = "host closed the room";
+      destroyNet(true);
       showOnlineModal();
-    });
-  });
+      return;
+    }
 
-  net.peer.on("error", (err) => {
-    net.statusMsg = `could not connect (${err.type || "not found"})`;
-    destroyPeer(true);
+    if (data.type === "lobby") {
+      net.roomCode = data.roomCode;
+      net.lobbyPlayers = data.players;
+      net.statusMsg = "";
+      showOnlineModal();
+      return;
+    }
+
+    if (data.type === "start") {
+      net.myPlayerIdx = data.playerIdx;
+      net.inLobby = false;
+      net.hoverStates = {};
+      closeModal();
+      applySnapshot(data.snapshot);
+      return;
+    }
+
+    if (data.type === "sync") {
+      applySnapshot(data.snapshot);
+      return;
+    }
+
+    if (data.type === "hover") {
+      if (data.playerIdx === net.myPlayerIdx) return;
+      if (data.hover) {
+        net.hoverStates[data.playerIdx] = data.hover;
+      } else {
+        delete net.hoverStates[data.playerIdx];
+      }
+      renderRemoteHovers();
+      return;
+    }
+
+    if (data.type === "banner") {
+      showBanner(data.text, data.bannerType, false);
+      return;
+    }
+
+    if (data.type === "sfx") {
+      playSfx(data.name, false);
+      return;
+    }
+
+    if (data.type === "fx") {
+      triggerScreenFx(data.fxClass, data.shakeType, false);
+      return;
+    }
+
+    if (data.type === "float") {
+      spawnFloatText(data.text, data.styleClass, false);
+    }
+  };
+
+  ws.onerror = () => {
+    net.statusMsg = "connection failed";
+    destroyNet(true);
     showOnlineModal();
-  });
+  };
+
+  ws.onclose = () => {
+    if (net.mode === "client") {
+      net.statusMsg = "disconnected from room";
+      destroyNet(true);
+      showOnlineModal();
+    }
+  };
 }
 
 function sendClientAction(payload) {
-  if (net.mode === "client" && net.hostConn && net.hostConn.open) {
-    net.hostConn.send({ type: "action", ...payload });
+  if (net.mode === "client") {
+    wsSend({ type: "action", ...payload });
   }
 }
 
@@ -1230,14 +1272,13 @@ function startOnlineRunFromHost() {
   const names = net.lobbyPlayers.map((lp) => lp.name);
   startRunWithNames(names);
 
+  const snap = getSnapshot();
   net.clients.forEach((c) => {
-    if (c.conn && c.conn.open) {
-      c.conn.send({
-        type: "start",
-        playerIdx: c.playerIdx,
-        snapshot: getSnapshot()
-      });
-    }
+    sendToClient(c.clientId, {
+      type: "start",
+      playerIdx: c.playerIdx,
+      snapshot: snap
+    });
   });
 }
 
@@ -2775,7 +2816,7 @@ function showOnlineModal() {
     leaveBtn.className = "modal-btn modal-btn-red";
     leaveBtn.textContent = "leave room (back to solo)";
     leaveBtn.onclick = () => {
-      destroyPeer();
+      destroyNet();
       startRunWithNames(["P1"]);
     };
     els.modalActions.appendChild(leaveBtn);
@@ -2836,7 +2877,7 @@ function showOnlineModal() {
     cancelBtn.className = "modal-btn modal-btn-red";
     cancelBtn.textContent = "close room";
     cancelBtn.onclick = () => {
-      destroyPeer();
+      destroyNet();
       closeModal();
       render();
     };
@@ -2871,7 +2912,7 @@ function showOnlineModal() {
     leaveBtn.className = "modal-btn modal-btn-red";
     leaveBtn.textContent = "cancel";
     leaveBtn.onclick = () => {
-      destroyPeer();
+      destroyNet();
       closeModal();
       render();
     };
