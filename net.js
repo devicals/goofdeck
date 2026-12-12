@@ -1,0 +1,1350 @@
+const RELAY_URL = "https://goofdeck.3rr0r-d3v.workers.dev";
+const MAX_ROOM_PLAYERS = 8;
+const RECONNECT_MS = 5 * 60 * 1000;
+
+function getClientToken() {
+  try {
+    let tok = localStorage.getItem("goofdeck_client_token");
+    if (!tok) {
+      tok = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem("goofdeck_client_token", tok);
+    }
+    return tok;
+  } catch (e) {
+    return "tok_" + Math.random().toString(36).slice(2);
+  }
+}
+
+const MY_CLIENT_TOKEN = getClientToken();
+
+const net = {
+  mode: "solo",
+  ws: null,
+  pingTimer: null,
+  staleTimer: null,
+  roomCode: "",
+  myName: "goofball",
+  myPlayerIdx: 0,
+  clients: [],
+  lobbyPlayers: [],
+  reconnectSlots: {},
+  inLobby: false,
+  statusMsg: "",
+  hoverStates: {},
+  lastSentHover: ""
+};
+
+function saveReconnectInfo(roomCode, name) {
+  try {
+    localStorage.setItem(
+      "goofdeck_reconnect",
+      JSON.stringify({
+        roomCode,
+        name,
+        token: MY_CLIENT_TOKEN,
+        expiresAt: Date.now() + RECONNECT_MS
+      })
+    );
+  } catch (e) {}
+}
+
+function getSavedReconnect() {
+  try {
+    const raw = localStorage.getItem("goofdeck_reconnect");
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || !data.roomCode || !data.name || Date.now() > data.expiresAt) {
+      localStorage.removeItem("goofdeck_reconnect");
+      return null;
+    }
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+function clearReconnectInfo() {
+  try {
+    localStorage.removeItem("goofdeck_reconnect");
+  } catch (e) {}
+}
+
+function getRelayWsBase() {
+  return RELAY_URL.trim().replace(/\/+$/, "").replace(/^http/i, "ws");
+}
+
+function wsSend(payload) {
+  if (net.ws && net.ws.readyState === WebSocket.OPEN) {
+    net.ws.send(JSON.stringify(payload));
+  }
+}
+
+function sendToClient(clientId, payload) {
+  if (net.mode === "host") {
+    wsSend({ ...payload, _to: clientId });
+  }
+}
+
+function broadcastToClients(payload) {
+  if (net.mode === "host") {
+    wsSend(payload);
+  }
+}
+
+function emitHover(hoverData) {
+  if (net.mode === "solo") return;
+  const serialized = JSON.stringify(hoverData || null);
+  if (serialized === net.lastSentHover) return;
+  net.lastSentHover = serialized;
+
+  if (net.mode === "host") {
+    if (hoverData) {
+      net.hoverStates[0] = hoverData;
+    } else {
+      delete net.hoverStates[0];
+    }
+    broadcastToClients({ type: "hover", playerIdx: 0, hover: hoverData || null });
+    renderRemoteHovers();
+  } else if (net.mode === "client") {
+    wsSend({ type: "hover", hover: hoverData || null });
+  }
+}
+
+function renderRemoteHovers() {
+  if (net.mode === "solo") {
+    els.remoteHoverBar.classList.add("hidden");
+    return;
+  }
+
+  els.remoteHoverBar.innerHTML = "";
+  const shownHandIdx = displayedPlayerIdx();
+
+  if (shownHandIdx !== net.myPlayerIdx) {
+    const watchingPl = state.players[shownHandIdx];
+    if (watchingPl) {
+      const watchTag = document.createElement("div");
+      watchTag.className = "watching-hand-tag";
+      watchTag.textContent = `watching ${watchingPl.name}'s hand`;
+      els.remoteHoverBar.appendChild(watchTag);
+    }
+  }
+
+  Object.keys(net.hoverStates).forEach((key) => {
+    const pIdx = Number(key);
+    if (pIdx === net.myPlayerIdx || pIdx === shownHandIdx) return;
+    const h = net.hoverStates[pIdx];
+    const p = state.players[pIdx];
+    if (!h || !p || h.scope !== "hand") return;
+
+    const def = CARD_LIBRARY[h.cardId];
+    if (!def) return;
+
+    const chip = document.createElement("div");
+    chip.className = "remote-hover-chip";
+
+    const mini = document.createElement("div");
+    mini.className = "remote-mini-card";
+    mini.textContent = def.name;
+
+    const plus = h.level > 1 ? ` +${h.level - 1}` : "";
+    const txt = document.createElement("span");
+    txt.textContent = `${p.name} hovering: ${def.name}${plus}`;
+
+    chip.appendChild(mini);
+    chip.appendChild(txt);
+    els.remoteHoverBar.appendChild(chip);
+
+    const imgPath = def.getImage ? def.getImage(p) : def.image;
+    if (imgPath) {
+      loadArt(imgPath, (workingUrl) => {
+        if (!mini.isConnected) return;
+        mini.textContent = "";
+        const img = document.createElement("img");
+        img.src = workingUrl;
+        img.alt = def.name;
+        mini.appendChild(img);
+      });
+    }
+  });
+
+  if (els.remoteHoverBar.children.length > 0) {
+    els.remoteHoverBar.classList.remove("hidden");
+  } else {
+    els.remoteHoverBar.classList.add("hidden");
+  }
+
+  const handCardEls = els.hand.querySelectorAll(".card[data-hand-idx]");
+  handCardEls.forEach((el) => {
+    el.classList.remove("remote-hovered");
+    el.querySelectorAll(".remote-picker-tag").forEach((t) => t.remove());
+  });
+
+  const modalCardEls = els.modalCards.querySelectorAll(".card[data-modal-idx]");
+  modalCardEls.forEach((el) => {
+    el.classList.remove("remote-hovered");
+    el.querySelectorAll(".remote-picker-tag").forEach((t) => t.remove());
+  });
+
+  Object.keys(net.hoverStates).forEach((key) => {
+    const pIdx = Number(key);
+    if (pIdx === net.myPlayerIdx) return;
+    const h = net.hoverStates[pIdx];
+    const p = state.players[pIdx];
+    if (!h || !p) return;
+
+    if (h.scope === "hand" && pIdx === shownHandIdx && typeof h.index === "number") {
+      const targetEl = els.hand.querySelector(`.card[data-hand-idx="${h.index}"]`);
+      if (targetEl) {
+        targetEl.classList.add("remote-hovered");
+        const tag = document.createElement("div");
+        tag.className = "remote-picker-tag";
+        tag.textContent = p.name;
+        targetEl.appendChild(tag);
+      }
+      return;
+    }
+
+    if (h.scope === "reward" || h.scope === "tape") {
+      const targetEl = els.modalCards.querySelector(`.card[data-modal-idx="${h.index}"]`);
+      if (targetEl) {
+        targetEl.classList.add("remote-hovered");
+        const tag = document.createElement("div");
+        tag.className = "remote-picker-tag";
+        tag.textContent = p.name;
+        targetEl.appendChild(tag);
+      }
+    }
+  });
+}
+
+function getSnapshot() {
+  return {
+    players: state.players,
+    activePlayerIdx: state.activePlayerIdx,
+    wave: state.wave,
+    fightsWon: state.fightsWon,
+    nodeType: state.nodeType,
+    stageMap: state.stageMap,
+    enemies: state.enemies,
+    battleLog: state.battleLog,
+    pendingClassPick: state.pendingClassPick,
+    pendingTape: state.pendingTape,
+    pendingAllyPick: state.pendingAllyPick,
+    pendingRelicPick: state.pendingRelicPick,
+    pendingReward: state.pendingReward,
+    pendingPath: state.pendingPath,
+    pendingShop: state.pendingShop,
+    pendingCampfire: state.pendingCampfire,
+    pendingEvent: state.pendingEvent,
+    lastRelicsGained: state.lastRelicsGained,
+    gameOver: state.gameOver,
+    busy: state.busy
+  };
+}
+
+function syncOnline() {
+  if (net.mode === "host") {
+    broadcastToClients({ type: "sync", snapshot: getSnapshot() });
+  }
+}
+
+function applySnapshot(snap) {
+  state.players = snap.players;
+  state.activePlayerIdx = snap.activePlayerIdx;
+  state.wave = snap.wave;
+  state.fightsWon = snap.fightsWon || 0;
+  state.nodeType = snap.nodeType || "fight";
+  state.stageMap = snap.stageMap || null;
+  state.enemies = snap.enemies;
+  state.battleLog = snap.battleLog;
+  state.pendingClassPick = snap.pendingClassPick || null;
+  state.pendingTape = snap.pendingTape;
+  state.pendingAllyPick = snap.pendingAllyPick;
+  state.pendingRelicPick = snap.pendingRelicPick || null;
+  state.pendingReward = snap.pendingReward;
+  state.pendingPath = snap.pendingPath;
+  state.pendingShop = snap.pendingShop;
+  state.pendingCampfire = snap.pendingCampfire;
+  state.pendingEvent = snap.pendingEvent;
+  state.lastRelicsGained = snap.lastRelicsGained || [];
+  state.gameOver = snap.gameOver;
+  state.busy = snap.busy;
+
+  els.battleLog.textContent = state.battleLog;
+  render();
+  syncModalsFromState();
+  renderRemoteHovers();
+}
+
+function syncModalsFromState() {
+  if (net.inLobby) return;
+
+  if (state.gameOver) {
+    showEndModal(state.gameOver.title, state.gameOver.subtitle);
+    return;
+  }
+
+  if (state.pendingClassPick) {
+    showClassPickModal();
+    return;
+  }
+
+  if (state.pendingTape) {
+    const canPick = net.mode === "solo" || state.pendingTape.playerIdx === net.myPlayerIdx;
+    openDuctTapeModal(
+      state.players[state.pendingTape.playerIdx],
+      state.pendingTape.tapeLevel,
+      state.pendingTape.pairIds,
+      canPick
+    );
+    return;
+  }
+
+  if (state.pendingAllyPick) {
+    const canPick = net.mode === "solo" || state.pendingAllyPick.playerIdx === net.myPlayerIdx;
+    openAllyPickModal(
+      state.players[state.pendingAllyPick.playerIdx],
+      state.pendingAllyPick.cardId,
+      state.pendingAllyPick.level,
+      canPick
+    );
+    return;
+  }
+
+  if (state.pendingRelicPick) {
+    const canPick = net.mode === "solo" || state.pendingRelicPick.playerIdx === net.myPlayerIdx;
+    showRelicPickModal(
+      state.players[state.pendingRelicPick.playerIdx],
+      state.pendingRelicPick.choices,
+      state.pendingRelicPick.isBoss,
+      canPick
+    );
+    return;
+  }
+
+  if (state.pendingReward) {
+    const canPick = net.mode === "solo" || state.pendingReward.playerIdx === net.myPlayerIdx;
+    showRewardModal(
+      state.players[state.pendingReward.playerIdx],
+      state.pendingReward.choices,
+      canPick
+    );
+    return;
+  }
+
+  if (state.pendingPath) {
+    showPathModal();
+    return;
+  }
+
+  if (state.pendingShop) {
+    showShopModal();
+    return;
+  }
+
+  if (state.pendingCampfire) {
+    showCampfireModal();
+    return;
+  }
+
+  if (state.pendingEvent) {
+    showEventModal();
+    return;
+  }
+
+  if (state.modalMode && state.modalMode !== "viewer") {
+    closeModal();
+  }
+}
+
+function updateReconnectBtn() {
+  if (!els.reconnectBtn) return;
+  const saved = getSavedReconnect();
+  if (net.mode === "solo" && saved) {
+    els.reconnectBtn.textContent = `RECONNECT (${saved.roomCode})`;
+    els.reconnectBtn.classList.remove("hidden");
+  } else {
+    els.reconnectBtn.classList.add("hidden");
+  }
+}
+
+function destroyNet(keepStatusMsg = false) {
+  const prevStatus = keepStatusMsg ? net.statusMsg : "";
+  if (net.pingTimer) {
+    clearInterval(net.pingTimer);
+    net.pingTimer = null;
+  }
+  if (net.staleTimer) {
+    clearInterval(net.staleTimer);
+    net.staleTimer = null;
+  }
+  if (net.ws) {
+    const oldWs = net.ws;
+    net.ws = null;
+    oldWs.onopen = null;
+    oldWs.onmessage = null;
+    oldWs.onclose = null;
+    oldWs.onerror = null;
+    try { oldWs.close(); } catch (e) {}
+  }
+  net.mode = "solo";
+  net.roomCode = "";
+  net.myPlayerIdx = 0;
+  net.clients = [];
+  net.lobbyPlayers = [];
+  net.reconnectSlots = {};
+  net.inLobby = false;
+  net.statusMsg = prevStatus;
+  net.hoverStates = {};
+  net.lastSentHover = "";
+  updateReconnectBtn();
+}
+
+function startClientKeepalive() {
+  if (net.pingTimer) clearInterval(net.pingTimer);
+  net.pingTimer = setInterval(() => {
+    wsSend({ type: "heartbeat" });
+  }, 10000);
+}
+
+function startHostMaintenance() {
+  if (net.pingTimer) clearInterval(net.pingTimer);
+  net.pingTimer = setInterval(() => {
+    wsSend({ type: "ping" });
+  }, 25000);
+
+  if (net.staleTimer) clearInterval(net.staleTimer);
+  net.staleTimer = setInterval(() => {
+    const now = Date.now();
+    Object.keys(net.reconnectSlots).forEach((tok) => {
+      if (now > net.reconnectSlots[tok].expiresAt) {
+        delete net.reconnectSlots[tok];
+      }
+    });
+    const staleClients = net.clients.filter((c) => now - c.lastSeen > 32000);
+    staleClients.forEach((c) => {
+      sendToClient(c.clientId, { type: "joinError", msg: "timed out", _close: true });
+      handleHostClientDisconnect(c.clientId);
+    });
+  }, 8000);
+}
+
+function pruneExpiredReconnectSlots() {
+  const now = Date.now();
+  Object.keys(net.reconnectSlots).forEach((tok) => {
+    if (now > net.reconnectSlots[tok].expiresAt) {
+      delete net.reconnectSlots[tok];
+    }
+  });
+}
+
+function handleHostClientDisconnect(clientId) {
+  const idx = net.clients.findIndex((c) => c.clientId === clientId);
+  if (idx === -1) return;
+  const dropped = net.clients[idx];
+  net.clients.splice(idx, 1);
+  delete net.hoverStates[dropped.playerIdx];
+  broadcastToClients({ type: "hover", playerIdx: dropped.playerIdx, hover: null });
+
+  if (net.inLobby) {
+    net.lobbyPlayers = net.lobbyPlayers.filter((lp) => lp.clientId !== clientId);
+    net.clients.forEach((c, i) => {
+      c.playerIdx = i + 1;
+    });
+    if (dropped.token) {
+      net.reconnectSlots[dropped.token] = {
+        inLobby: true,
+        name: dropped.name,
+        expiresAt: Date.now() + RECONNECT_MS
+      };
+    }
+    broadcastToClients({
+      type: "lobby",
+      roomCode: net.roomCode,
+      players: net.lobbyPlayers
+    });
+    showOnlineModal();
+    return;
+  }
+
+  const p = state.players[dropped.playerIdx];
+  if (!p) return;
+
+  p.disconnected = true;
+  if (dropped.token) {
+    net.reconnectSlots[dropped.token] = {
+      inLobby: false,
+      playerIdx: dropped.playerIdx,
+      name: p.name,
+      wave: state.wave,
+      expiresAt: Date.now() + RECONNECT_MS
+    };
+  }
+
+  state.enemies.forEach((e) => {
+    if (e.hp > 0) rollEnemyMoves(e);
+  });
+
+  log(`${p.name} left the room (can reconnect for 5m)`);
+
+  if (state.pendingClassPick) {
+    checkClassPickComplete();
+    return;
+  }
+  if (state.pendingPath) {
+    checkPathVoteComplete();
+    return;
+  }
+  if (state.pendingShop) {
+    checkShopComplete();
+    return;
+  }
+  if (state.pendingCampfire) {
+    checkCampfireComplete();
+    return;
+  }
+  if (state.pendingEvent) {
+    checkEventComplete();
+    return;
+  }
+
+  if (livingPlayers().length === 0) {
+    syncOnline();
+    render();
+    return;
+  }
+
+  if (state.pendingTape && state.pendingTape.playerIdx === dropped.playerIdx) {
+    state.pendingTape = null;
+  }
+
+  if (state.pendingAllyPick && state.pendingAllyPick.playerIdx === dropped.playerIdx) {
+    state.pendingAllyPick = null;
+  }
+
+  if (state.pendingRelicPick && state.pendingRelicPick.playerIdx === dropped.playerIdx) {
+    startRelicQueue(dropped.playerIdx + 1, state.pendingRelicPick.isBoss);
+    return;
+  }
+
+  if (state.pendingReward && state.pendingReward.playerIdx === dropped.playerIdx) {
+    advanceRewardTurn();
+    return;
+  }
+
+  if (state.activePlayerIdx === dropped.playerIdx) {
+    advanceTurn();
+    return;
+  }
+
+  syncOnline();
+  render();
+}
+
+function hostOnlineRoom(playerName) {
+  if (!RELAY_URL || RELAY_URL.includes("YOUR-SUBDOMAIN")) {
+    net.statusMsg = "set RELAY_URL in net.js to your Cloudflare Worker URL first";
+    showOnlineModal();
+    return;
+  }
+
+  const cleanHost = (playerName || "").trim().slice(0, 14);
+  if (!cleanHost) {
+    net.statusMsg = "enter a name first";
+    showOnlineModal();
+    return;
+  }
+
+  destroyNet();
+  net.myName = cleanHost;
+  net.roomCode = makeRoomCode();
+  net.mode = "host";
+  net.myPlayerIdx = 0;
+  net.inLobby = true;
+  net.statusMsg = "opening room...";
+  net.lobbyPlayers = [{ name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN }];
+  showOnlineModal();
+
+  const wsUrl = `${getRelayWsBase()}/room/${net.roomCode}?role=host`;
+  const ws = new WebSocket(wsUrl);
+  net.ws = ws;
+
+  ws.onopen = () => {
+    net.statusMsg = "";
+    startHostMaintenance();
+    showOnlineModal();
+  };
+
+  ws.onmessage = (evt) => {
+    let data;
+    try {
+      data = JSON.parse(evt.data);
+    } catch (e) {
+      return;
+    }
+    if (!data || !data.type) return;
+
+    const existingClient = data._from ? net.clients.find((c) => c.clientId === data._from) : null;
+    if (existingClient) {
+      existingClient.lastSeen = Date.now();
+    }
+
+    if (data.type === "heartbeat") return;
+
+    if (data.type === "leaving") {
+      if (data._from) handleHostClientDisconnect(data._from);
+      return;
+    }
+
+    if (data.type === "join") {
+      const cid = data._from;
+      if (!cid) return;
+      pruneExpiredReconnectSlots();
+
+      const tok = data.token || "";
+      const cleanName = (data.name || "").trim().slice(0, 14);
+      if (!cleanName) {
+        sendToClient(cid, { type: "joinError", msg: "enter a name first", _close: true });
+        return;
+      }
+
+      if (tok) {
+        const activeDup = net.clients.find((c) => c.token === tok);
+        if (activeDup) {
+          const oldCid = activeDup.clientId;
+          activeDup.clientId = cid;
+          activeDup.lastSeen = Date.now();
+          sendToClient(oldCid, { type: "replaced", _close: true });
+
+          if (net.inLobby) {
+            const lp = net.lobbyPlayers.find((item) => item.clientId === oldCid);
+            if (lp) lp.clientId = cid;
+            broadcastToClients({
+              type: "lobby",
+              roomCode: net.roomCode,
+              players: net.lobbyPlayers
+            });
+            showOnlineModal();
+          } else {
+            sendToClient(cid, {
+              type: "start",
+              playerIdx: activeDup.playerIdx,
+              snapshot: getSnapshot()
+            });
+          }
+          return;
+        }
+      }
+
+      const savedSlot = tok ? net.reconnectSlots[tok] : null;
+      if (savedSlot) {
+        delete net.reconnectSlots[tok];
+
+        if (!net.inLobby && !savedSlot.inLobby && typeof savedSlot.playerIdx === "number") {
+          const p = state.players[savedSlot.playerIdx];
+          if (p) {
+            p.disconnected = false;
+            if (savedSlot.wave !== state.wave) {
+              if (p.hp <= 0) p.hp = Math.ceil(p.maxHp * 0.5);
+              p.block = 0;
+              p.fightMaxEnergyBonus = 0;
+              p.nextTurnEnergyPenalty = 0;
+              p.nextTurnEnergyBonus = 0;
+              p.energy = getEffectiveMaxEnergy(p);
+              p.snatchUsesThisFight = 0;
+              p.statuses = { stunned: 0, poisoned: 0, annoyed: 0, annoyedAtk: 0, embarrassed: 0 };
+              p.drawPile = shuffle(p.masterDeck.map((c) => makeCard(c.id, c.level)));
+              p.discardPile = [];
+              p.hand = p.hasGun ? [makeCard("gun", 1)] : [];
+              drawCards(p, Math.max(0, getDrawTarget(p) - p.hand.length));
+            }
+            net.clients.push({
+              clientId: cid,
+              playerIdx: savedSlot.playerIdx,
+              name: p.name,
+              token: tok,
+              lastSeen: Date.now()
+            });
+            state.enemies.forEach((e) => {
+              if (e.hp > 0) rollEnemyMoves(e);
+            });
+            log(`${p.name} reconnected!`);
+            playSfx("heal");
+            sendToClient(cid, {
+              type: "start",
+              playerIdx: savedSlot.playerIdx,
+              snapshot: getSnapshot()
+            });
+            syncOnline();
+            render();
+            return;
+          }
+        }
+      }
+
+      if (data.reconnect && !net.inLobby) {
+        sendToClient(cid, { type: "joinError", msg: "reconnect window expired (5 mins)", _close: true });
+        return;
+      }
+
+      if (!net.inLobby || net.lobbyPlayers.length >= MAX_ROOM_PLAYERS) {
+        sendToClient(cid, { type: "joinError", msg: "room is full or already started", _close: true });
+        return;
+      }
+
+      const duplicate = net.lobbyPlayers.some(
+        (lp) => lp.name.toLowerCase() === cleanName.toLowerCase()
+      );
+      if (duplicate) {
+        sendToClient(cid, { type: "joinError", msg: `name "${cleanName}" is already taken! pick another`, _close: true });
+        return;
+      }
+
+      const pIdx = net.lobbyPlayers.length;
+      net.clients.push({
+        clientId: cid,
+        playerIdx: pIdx,
+        name: cleanName,
+        token: tok,
+        lastSeen: Date.now()
+      });
+      net.lobbyPlayers.push({ name: cleanName, isHost: false, clientId: cid, token: tok });
+      broadcastToClients({
+        type: "lobby",
+        roomCode: net.roomCode,
+        players: net.lobbyPlayers
+      });
+      playSfx("heal", false);
+      showOnlineModal();
+      return;
+    }
+
+    if (data.type === "hover") {
+      if (!existingClient) return;
+      if (data.hover) {
+        net.hoverStates[existingClient.playerIdx] = data.hover;
+      } else {
+        delete net.hoverStates[existingClient.playerIdx];
+      }
+      broadcastToClients({
+        type: "hover",
+        playerIdx: existingClient.playerIdx,
+        hover: data.hover || null
+      });
+      renderRemoteHovers();
+      return;
+    }
+
+    if (data.type === "action") {
+      if (!existingClient) return;
+      handleOnlineClientAction(existingClient.playerIdx, data);
+      return;
+    }
+
+    if (data.type === "clientLeft") {
+      if (data._from) handleHostClientDisconnect(data._from);
+    }
+  };
+
+  ws.onerror = () => {
+    net.statusMsg = "could not connect to relay worker";
+    destroyNet(true);
+    showOnlineModal();
+  };
+
+  ws.onclose = () => {
+    if (net.mode === "host") {
+      net.statusMsg = "room connection closed";
+      destroyNet(true);
+      showOnlineModal();
+    }
+  };
+}
+
+function joinOnlineRoom(playerName, rawCode, isReconnect = false) {
+  if (!RELAY_URL || RELAY_URL.includes("YOUR-SUBDOMAIN")) {
+    net.statusMsg = "set RELAY_URL in net.js to your Cloudflare Worker URL first";
+    showOnlineModal();
+    return;
+  }
+
+  const cleanName = (playerName || "").trim().slice(0, 14);
+  if (!cleanName) {
+    net.statusMsg = "enter a name first";
+    showOnlineModal();
+    return;
+  }
+
+  const code = (rawCode || "").trim().toUpperCase();
+  if (code.length < 4) {
+    net.statusMsg = "enter the 5-letter room code";
+    showOnlineModal();
+    return;
+  }
+
+  destroyNet();
+  net.myName = cleanName;
+  net.roomCode = code;
+  net.mode = "client";
+  net.inLobby = true;
+  net.statusMsg = isReconnect ? `reconnecting to ${code}...` : `connecting to ${code}...`;
+  showOnlineModal();
+
+  const wsUrl = `${getRelayWsBase()}/room/${code}?role=client`;
+  const ws = new WebSocket(wsUrl);
+  net.ws = ws;
+
+  ws.onopen = () => {
+    startClientKeepalive();
+    wsSend({
+      type: "join",
+      name: net.myName,
+      token: MY_CLIENT_TOKEN,
+      reconnect: isReconnect
+    });
+  };
+
+  ws.onmessage = (evt) => {
+    let data;
+    try {
+      data = JSON.parse(evt.data);
+    } catch (e) {
+      return;
+    }
+    if (!data || !data.type) return;
+
+    if (data.type === "replaced") {
+      net.statusMsg = "connected on another tab";
+      destroyNet(true);
+      startRunWithNames(["P1"]);
+      return;
+    }
+
+    if (data.type === "joinError") {
+      if (
+        data.msg === "room not found" ||
+        data.msg === "reconnect window expired (5 mins)"
+      ) {
+        clearReconnectInfo();
+      }
+      net.statusMsg = data.msg;
+      destroyNet(true);
+      showOnlineModal();
+      return;
+    }
+
+    if (data.type === "hostLeft") {
+      clearReconnectInfo();
+      net.statusMsg = "host closed the room";
+      destroyNet(true);
+      showOnlineModal();
+      return;
+    }
+
+    if (data.type === "lobby") {
+      net.roomCode = data.roomCode;
+      net.lobbyPlayers = data.players;
+      net.statusMsg = "";
+      saveReconnectInfo(net.roomCode, net.myName);
+      showOnlineModal();
+      return;
+    }
+
+    if (data.type === "start") {
+      net.myPlayerIdx = data.playerIdx;
+      net.inLobby = false;
+      net.hoverStates = {};
+      saveReconnectInfo(net.roomCode, net.myName);
+      closeModal();
+      applySnapshot(data.snapshot);
+      return;
+    }
+
+    if (data.type === "sync") {
+      applySnapshot(data.snapshot);
+      return;
+    }
+
+    if (data.type === "hover") {
+      if (data.playerIdx === net.myPlayerIdx) return;
+      if (data.hover) {
+        net.hoverStates[data.playerIdx] = data.hover;
+      } else {
+        delete net.hoverStates[data.playerIdx];
+      }
+      renderRemoteHovers();
+      return;
+    }
+
+    if (data.type === "banner") {
+      showBanner(data.text, data.bannerType, false);
+      return;
+    }
+
+    if (data.type === "sfx") {
+      playSfx(data.name, false);
+      return;
+    }
+
+    if (data.type === "fx") {
+      triggerScreenFx(data.fxClass, data.shakeType, false);
+      return;
+    }
+
+    if (data.type === "float") {
+      spawnFloatText(data.text, data.styleClass, false, data.anchor || null);
+    }
+  };
+
+  ws.onerror = () => {
+    net.statusMsg = "connection failed";
+    destroyNet(true);
+    showOnlineModal();
+  };
+
+  ws.onclose = () => {
+    if (net.mode === "client") {
+      net.statusMsg = "disconnected from room";
+      destroyNet(true);
+      showOnlineModal();
+    }
+  };
+}
+
+function reconnectOnlineRoom() {
+  const saved = getSavedReconnect();
+  if (!saved) {
+    updateReconnectBtn();
+    showOnlineModal();
+    return;
+  }
+  joinOnlineRoom(saved.name, saved.roomCode, true);
+}
+
+function sendClientAction(payload) {
+  if (net.mode === "client") {
+    wsSend({ type: "action", ...payload });
+  }
+}
+
+function handleOnlineClientAction(playerIdx, data) {
+  if (data.action === "pickClass") {
+    applyClassChoice(playerIdx, data.classId);
+    return;
+  }
+
+  if (data.action === "pickTape") {
+    if (state.pendingTape && state.pendingTape.playerIdx === playerIdx) {
+      applyDuctTapeChoice(playerIdx, data.cardId);
+    }
+    return;
+  }
+
+  if (data.action === "pickAlly") {
+    if (state.pendingAllyPick && state.pendingAllyPick.playerIdx === playerIdx) {
+      applyAllyPick(playerIdx, data.targetPlayerIdx);
+    }
+    return;
+  }
+
+  if (data.action === "pickRelic") {
+    if (state.pendingRelicPick && state.pendingRelicPick.playerIdx === playerIdx) {
+      applyRelicChoice(playerIdx, data.relicId);
+    }
+    return;
+  }
+
+  if (data.action === "pickReward") {
+    if (state.pendingReward && state.pendingReward.playerIdx === playerIdx) {
+      applyRewardChoice(playerIdx, data.cardId);
+    }
+    return;
+  }
+
+  if (data.action === "skipReward") {
+    if (state.pendingReward && state.pendingReward.playerIdx === playerIdx) {
+      healPlayer(state.players[playerIdx], 5);
+      advanceRewardTurn();
+    }
+    return;
+  }
+
+  if (data.action === "votePath") {
+    applyPathVote(playerIdx, data.choiceIdx);
+    return;
+  }
+
+  if (data.action === "shopBuyCard") {
+    applyShopBuyCard(playerIdx, data.slotIdx);
+    return;
+  }
+
+  if (data.action === "shopBuyRelic") {
+    applyShopBuyRelic(playerIdx, data.slotIdx);
+    return;
+  }
+
+  if (data.action === "shopHeal") {
+    applyShopHeal(playerIdx);
+    return;
+  }
+
+  if (data.action === "shopRemoveCard") {
+    applyShopRemoveCard(playerIdx, data.deckIdx);
+    return;
+  }
+
+  if (data.action === "shopUpgradeCard") {
+    applyShopUpgradeCard(playerIdx, data.deckIdx);
+    return;
+  }
+
+  if (data.action === "shopLeave") {
+    applyShopLeave(playerIdx);
+    return;
+  }
+
+  if (data.action === "campfireAction") {
+    applyCampfireAction(playerIdx, data.choice, data.targetIdx);
+    return;
+  }
+
+  if (data.action === "eventChoice") {
+    applyEventChoice(playerIdx, data.choiceId);
+    return;
+  }
+
+  if (state.busy || state.activePlayerIdx !== playerIdx) return;
+
+  if (typeof data.targetEnemyIdx === "number") {
+    state.targetEnemyIdx = data.targetEnemyIdx;
+  }
+
+  if (data.action === "playCard") {
+    executePlayCard(playerIdx, data.handIndex, data.targetEnemyIdx);
+  } else if (data.action === "throwGun") {
+    executeThrowGun(playerIdx, data.handIndex, data.targetEnemyIdx);
+  } else if (data.action === "endTurn") {
+    finishPlayerTurn(false);
+  }
+}
+
+function startOnlineRunFromHost() {
+  if (net.mode !== "host") return;
+  net.inLobby = false;
+  net.hoverStates = {};
+  net.reconnectSlots = {};
+  const names = net.lobbyPlayers.map((lp) => lp.name);
+  startRunWithNames(names);
+
+  const snap = getSnapshot();
+  net.clients.forEach((c) => {
+    sendToClient(c.clientId, {
+      type: "start",
+      playerIdx: c.playerIdx,
+      snapshot: snap
+    });
+  });
+}
+
+function returnToLobby() {
+  if (net.mode !== "host") return;
+  emitHover(null);
+  net.hoverStates = {};
+  net.reconnectSlots = {};
+  state.busy = true;
+  state.pendingClassPick = null;
+  state.pendingTape = null;
+  state.pendingAllyPick = null;
+  state.pendingRelicPick = null;
+  state.pendingReward = null;
+  state.pendingPath = null;
+  state.pendingShop = null;
+  state.pendingCampfire = null;
+  state.pendingEvent = null;
+  state.gameOver = null;
+  log("host returned to lobby (waiting to start...)");
+  syncOnline();
+  showBanner("BACK TO LOBBY", "banner-click");
+
+  net.inLobby = true;
+  net.clients.forEach((c, i) => {
+    c.playerIdx = i + 1;
+  });
+  net.lobbyPlayers = [
+    { name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN },
+    ...net.clients.map((c) => ({ name: c.name, isHost: false, clientId: c.clientId, token: c.token }))
+  ];
+  broadcastToClients({
+    type: "lobby",
+    roomCode: net.roomCode,
+    players: net.lobbyPlayers
+  });
+  showOnlineModal();
+}
+
+function showOnlineModal() {
+  state.modalMode = "viewer";
+  els.modalCustom.innerHTML = "";
+  els.modalCards.innerHTML = "";
+  els.modalActions.innerHTML = "";
+
+  if (net.mode !== "solo" && !net.inLobby) {
+    if (
+      net.mode === "client" &&
+      state.busy &&
+      state.battleLog === "host returned to lobby (waiting to start...)"
+    ) {
+      els.modalTitle.textContent = `room ${net.roomCode}`;
+      els.modalSubtitle.textContent = "host is restarting - waiting for host to start...";
+
+      const list = document.createElement("div");
+      list.className = "lobby-list";
+      net.lobbyPlayers.forEach((lp) => {
+        const pill = document.createElement("div");
+        pill.className = "lobby-player-pill";
+        pill.textContent = `${lp.name}${lp.isHost ? " (host)" : ""}`;
+        list.appendChild(pill);
+      });
+      els.modalCustom.appendChild(list);
+
+      const leaveBtn = document.createElement("button");
+      leaveBtn.className = "modal-btn modal-btn-red";
+      leaveBtn.textContent = "leave room (back to solo)";
+      leaveBtn.onclick = () => {
+        saveReconnectInfo(net.roomCode, net.myName);
+        wsSend({ type: "leaving" });
+        destroyNet();
+        startRunWithNames(["P1"]);
+      };
+      els.modalActions.appendChild(leaveBtn);
+
+      els.modalOverlay.classList.remove("hidden");
+      return;
+    }
+
+    els.modalTitle.textContent = `online room: ${net.roomCode}`;
+    els.modalSubtitle.textContent =
+      net.mode === "host" ? "you are hosting this game" : "connected to host";
+
+    const list = document.createElement("div");
+    list.className = "lobby-list";
+    state.players.forEach((p, idx) => {
+      const pill = document.createElement("div");
+      pill.className = "lobby-player-pill";
+      const dcTag = p.disconnected ? " (dc)" : "";
+      pill.textContent = `${p.name}${idx === net.myPlayerIdx ? " (you)" : ""}${dcTag}`;
+      list.appendChild(pill);
+    });
+    els.modalCustom.appendChild(list);
+
+    if (net.mode === "host") {
+      const lobbyBtn = document.createElement("button");
+      lobbyBtn.className = "modal-btn modal-btn-green";
+      lobbyBtn.textContent = "restart / back to lobby (invite more)";
+      lobbyBtn.onclick = returnToLobby;
+      els.modalActions.appendChild(lobbyBtn);
+    }
+
+    const leaveBtn = document.createElement("button");
+    leaveBtn.className = "modal-btn modal-btn-red";
+    leaveBtn.textContent = "leave room (back to solo)";
+    leaveBtn.onclick = () => {
+      if (net.mode === "client") {
+        saveReconnectInfo(net.roomCode, net.myName);
+        wsSend({ type: "leaving" });
+      }
+      destroyNet();
+      startRunWithNames(["P1"]);
+    };
+    els.modalActions.appendChild(leaveBtn);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "modal-btn";
+    closeBtn.textContent = "close";
+    closeBtn.onclick = closeModal;
+    els.modalActions.appendChild(closeBtn);
+
+    els.modalOverlay.classList.remove("hidden");
+    return;
+  }
+
+  if (net.inLobby && net.mode === "host") {
+    els.modalTitle.textContent = "hosting online room";
+    els.modalSubtitle.textContent = `send this join code to your friends (up to ${MAX_ROOM_PLAYERS} players):`;
+
+    const codeBox = document.createElement("div");
+    codeBox.className = "lobby-code-box";
+    codeBox.textContent = net.roomCode;
+    els.modalCustom.appendChild(codeBox);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "modal-btn";
+    copyBtn.textContent = "copy join code";
+    copyBtn.onclick = () => {
+      navigator.clipboard?.writeText(net.roomCode);
+      copyBtn.textContent = "copied!";
+      setTimeout(() => { copyBtn.textContent = "copy join code"; }, 1200);
+    };
+    els.modalCustom.appendChild(copyBtn);
+
+    const list = document.createElement("div");
+    list.className = "lobby-list";
+    net.lobbyPlayers.forEach((lp) => {
+      const pill = document.createElement("div");
+      pill.className = "lobby-player-pill";
+      pill.textContent = `${lp.name}${lp.isHost ? " (host)" : ""}`;
+      list.appendChild(pill);
+    });
+    els.modalCustom.appendChild(list);
+
+    if (net.statusMsg) {
+      const st = document.createElement("div");
+      st.className = "lobby-status";
+      st.textContent = net.statusMsg;
+      els.modalCustom.appendChild(st);
+    }
+
+    const startBtn = document.createElement("button");
+    startBtn.className = "modal-btn modal-btn-green";
+    startBtn.textContent = `start game (${net.lobbyPlayers.length} player${net.lobbyPlayers.length > 1 ? "s" : ""})`;
+    startBtn.onclick = startOnlineRunFromHost;
+    els.modalActions.appendChild(startBtn);
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.className = "modal-btn modal-btn-red";
+    cancelBtn.textContent = "close room";
+    cancelBtn.onclick = () => {
+      destroyNet();
+      if (state.busy) {
+        startRunWithNames(["P1"]);
+      } else {
+        closeModal();
+        render();
+      }
+    };
+    els.modalActions.appendChild(cancelBtn);
+
+    els.modalOverlay.classList.remove("hidden");
+    return;
+  }
+
+  if (net.inLobby && net.mode === "client") {
+    els.modalTitle.textContent = `room ${net.roomCode}`;
+    els.modalSubtitle.textContent = "waiting for host to start the game...";
+
+    const list = document.createElement("div");
+    list.className = "lobby-list";
+    net.lobbyPlayers.forEach((lp) => {
+      const pill = document.createElement("div");
+      pill.className = "lobby-player-pill";
+      pill.textContent = `${lp.name}${lp.isHost ? " (host)" : ""}`;
+      list.appendChild(pill);
+    });
+    els.modalCustom.appendChild(list);
+
+    if (net.statusMsg) {
+      const st = document.createElement("div");
+      st.className = "lobby-status";
+      st.textContent = net.statusMsg;
+      els.modalCustom.appendChild(st);
+    }
+
+    const leaveBtn = document.createElement("button");
+    leaveBtn.className = "modal-btn modal-btn-red";
+    leaveBtn.textContent = "cancel";
+    leaveBtn.onclick = () => {
+      saveReconnectInfo(net.roomCode, net.myName);
+      wsSend({ type: "leaving" });
+      destroyNet();
+      closeModal();
+      render();
+    };
+    els.modalActions.appendChild(leaveBtn);
+
+    els.modalOverlay.classList.remove("hidden");
+    return;
+  }
+
+  els.modalTitle.textContent = "online multiplayer";
+  els.modalSubtitle.textContent = "host a room for a join code, or join a friend's code";
+
+  const saved = getSavedReconnect();
+  if (saved) {
+    const minsLeft = Math.max(1, Math.ceil((saved.expiresAt - Date.now()) / 60000));
+    const recBtn = document.createElement("button");
+    recBtn.className = "modal-btn modal-btn-green";
+    recBtn.textContent = `reconnect to ${saved.roomCode} as ${saved.name} (${minsLeft}m left)`;
+    recBtn.onclick = reconnectOnlineRoom;
+    els.modalCustom.appendChild(recBtn);
+  }
+
+  const forcedName = typeof getForcedUsername === "function" ? getForcedUsername() : null;
+  if (forcedName) net.myName = forcedName;
+
+  const nameRow = document.createElement("div");
+  nameRow.className = "lobby-row";
+  const nameInput = document.createElement("input");
+  nameInput.className = "lobby-input";
+  nameInput.placeholder = "your name";
+  nameInput.value = forcedName || net.myName;
+  nameInput.maxLength = 14;
+  if (forcedName) {
+    nameInput.disabled = true;
+  }
+  nameRow.appendChild(nameInput);
+  els.modalCustom.appendChild(nameRow);
+
+  const hostBtn = document.createElement("button");
+  hostBtn.className = "modal-btn modal-btn-green";
+  hostBtn.textContent = "host room (get join code)";
+  hostBtn.onclick = () => hostOnlineRoom(forcedName || nameInput.value);
+  els.modalCustom.appendChild(hostBtn);
+
+  const joinRow = document.createElement("div");
+  joinRow.className = "lobby-row";
+  const codeInput = document.createElement("input");
+  codeInput.className = "lobby-input lobby-code-input";
+  codeInput.placeholder = "CODE";
+  codeInput.maxLength = 6;
+  const joinBtn = document.createElement("button");
+  joinBtn.className = "modal-btn";
+  joinBtn.textContent = "join room";
+  joinBtn.onclick = () => joinOnlineRoom(forcedName || nameInput.value, codeInput.value, false);
+  joinRow.appendChild(codeInput);
+  joinRow.appendChild(joinBtn);
+  els.modalCustom.appendChild(joinRow);
+
+  if (net.statusMsg) {
+    const st = document.createElement("div");
+    st.className = "lobby-status";
+    st.textContent = net.statusMsg;
+    els.modalCustom.appendChild(st);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "modal-btn";
+  closeBtn.textContent = "close";
+  closeBtn.onclick = closeModal;
+  els.modalActions.appendChild(closeBtn);
+
+  els.modalOverlay.classList.remove("hidden");
+}
+
+function handleTabClose() {
+  if (net.mode === "client" && net.ws && net.ws.readyState === WebSocket.OPEN) {
+    saveReconnectInfo(net.roomCode, net.myName);
+    wsSend({ type: "leaving" });
+    try { net.ws.close(1000, "tab closed"); } catch (e) {}
+  } else if (net.mode === "host" && net.ws && net.ws.readyState === WebSocket.OPEN) {
+    try { net.ws.close(1000, "host closed"); } catch (e) {}
+  }
+}
+
+window.addEventListener("pagehide", handleTabClose);
+window.addEventListener("beforeunload", handleTabClose);
+window.addEventListener("storage", (e) => {
+  if (e.key === "goofdeck_reconnect") {
+    updateReconnectBtn();
+  }
+});

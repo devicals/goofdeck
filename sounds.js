@@ -4,6 +4,12 @@ const SFX = (() => {
     poison: "hurt"
   };
 
+  const FALLBACKS = {
+    coin: "snatch",
+    gulp: "heal",
+    smoke: "block"
+  };
+
   const VOLUMES = {
     card: 0.6,
     hit: 0.75,
@@ -18,7 +24,10 @@ const SFX = (() => {
     tape: 0.75,
     snatch: 0.75,
     win: 0.75,
-    lose: 0.8
+    lose: 0.8,
+    coin: 0.7,
+    gulp: 0.7,
+    smoke: 0.7
   };
 
   const SOUND_NAMES = Object.keys(VOLUMES);
@@ -158,7 +167,10 @@ const SFX = (() => {
 
     play(rawName) {
       if (masterVolume <= 0) return;
-      const name = ALIASES[rawName] || rawName;
+      let name = ALIASES[rawName] || rawName;
+      if (missing.has(name) && FALLBACKS[name]) {
+        name = FALLBACKS[name];
+      }
       if (!name || missing.has(name)) return;
 
       if (buffers[name]) {

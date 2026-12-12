@@ -13,11 +13,13 @@
   <div id="game-container">
     <main class="arena">
       <div id="enemies-row" class="enemies-row"></div>
+      <div id="arena-node" class="arena-node hidden"></div>
       <div id="float-layer" class="float-layer"></div>
       <div id="effect-banner" class="effect-banner hidden"></div>
     </main>
 
     <section class="table-lower">
+      <div id="relics-bar" class="relics-bar hidden"></div>
       <div id="remote-hover-bar" class="remote-hover-bar hidden"></div>
       <div id="party-bar" class="party-bar hidden"></div>
       <div id="battle-log" class="battle-log">your turn</div>
@@ -48,25 +50,30 @@
           <span class="hud-val"><span id="energy-num">3</span>/<span id="max-energy-num">3</span></span>
         </div>
 
+        <div class="hud-box bux-box">
+          <img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" />
+          <span id="player-bux" class="hud-val">25</span>
+        </div>
+
         <div id="player-statuses" class="status-strip"></div>
       </div>
 
       <div class="hud-right-side">
         <div class="hud-group hud-piles">
           <button id="draw-pile-btn" class="pile-card-btn" title="view draw pile">
-            <img src="images/card_blank.PNG" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
+            <img src="images/card_blank.png" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
             <span id="draw-count" class="pile-card-count">0</span>
             <span class="pile-card-label">DRAW</span>
           </button>
 
-          <button id="discard-pile-btn" class="pile-card-btn" title="view discard pile">
-            <img src="images/card_blank.PNG" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
+          <button id="discard-pile-btn" class="pile-card-btn pile-disc" title="view discard pile">
+            <img src="images/card_blank.png" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
             <span id="discard-count" class="pile-card-count">0</span>
             <span class="pile-card-label">DISC</span>
           </button>
 
-          <button id="deck-btn" class="pile-card-btn" title="view full deck">
-            <img src="images/card_blank.PNG" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
+          <button id="deck-btn" class="pile-card-btn pile-deck" title="view full deck">
+            <img src="images/card_blank.png" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
             <span id="deck-count" class="pile-card-count">0</span>
             <span class="pile-card-label">DECK</span>
           </button>
@@ -77,15 +84,12 @@
             <span>WAVE <strong id="wave-num">1</strong></span>
           </div>
 
-          <div id="sfx-wrap" class="sfx-wrap">
-            <button id="sfx-btn" class="sfx-btn" title="mute/unmute sound effects">SFX</button>
-            <input id="sfx-vol" class="sfx-slider" type="range" min="0" max="100" value="75" title="sfx volume" />
-          </div>
-
+          <button id="settings-btn" class="hud-btn settings-btn" title="settings, saves & account">SETTINGS</button>
+          <button id="dev-btn" class="hud-btn dev-btn hidden" title="owner dev menu (F9)">DEV</button>
           <button id="reconnect-btn" class="hud-btn reconnect-btn hidden" title="reconnect to previous room">RECONNECT</button>
           <button id="online-btn" class="hud-btn online-btn" title="online multiplayer">ONLINE</button>
 
-          <button id="end-turn-btn" class="end-turn-btn">END TURN</button>
+          <button id="end-turn-btn" class="end-turn-btn" title="shortcut: Space or E">END TURN</button>
         </div>
       </div>
     </footer>
@@ -102,6 +106,10 @@
   </div>
 
   <script src="sounds.js"></script>
+  <script src="data.js"></script>
+  <script src="account.js"></script>
+  <script src="net.js"></script>
+  <script src="nodes.js"></script>
   <script src="game.js"></script>
 </body>
 </html>
