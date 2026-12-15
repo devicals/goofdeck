@@ -110,6 +110,25 @@ function emitHover(hoverData) {
   }
 }
 
+function sendPingMarker(scope, rx, ry) {
+  const me = viewedPlayer();
+  const myName = net.mode === "solo" ? (me ? me.name : "P1") : net.myName;
+  const localPayload = {
+    playerIdx: net.myPlayerIdx,
+    playerName: myName,
+    scope,
+    rx,
+    ry
+  };
+  if (typeof renderPingMarker === "function") renderPingMarker(localPayload);
+
+  if (net.mode === "host") {
+    broadcastToClients({ type: "pingMarker", ...localPayload });
+  } else if (net.mode === "client") {
+    wsSend({ type: "pingMarker", scope, rx, ry });
+  }
+}
+
 function renderRemoteHovers() {
   if (net.mode === "solo") {
     els.remoteHoverBar.classList.add("hidden");
@@ -118,14 +137,28 @@ function renderRemoteHovers() {
 
   els.remoteHoverBar.innerHTML = "";
   const shownHandIdx = displayedPlayerIdx();
+  const inBattle =
+    !state.pendingClassPick &&
+    !state.pendingPath &&
+    !state.pendingShop &&
+    !state.pendingCampfire &&
+    !state.pendingEvent &&
+    !state.gameOver;
 
-  if (shownHandIdx !== net.myPlayerIdx) {
-    const watchingPl = state.players[shownHandIdx];
-    if (watchingPl) {
-      const watchTag = document.createElement("div");
-      watchTag.className = "watching-hand-tag";
-      watchTag.textContent = `watching ${watchingPl.name}'s hand`;
-      els.remoteHoverBar.appendChild(watchTag);
+  if (inBattle && state.players.length > 1) {
+    if (shownHandIdx !== net.myPlayerIdx) {
+      const watchingPl = state.players[shownHandIdx];
+      if (watchingPl) {
+        const watchTag = document.createElement("div");
+        watchTag.className = "watching-hand-tag turn-banner-wait";
+        watchTag.textContent = `${watchingPl.name}'s TURN • watching their hand`;
+        els.remoteHoverBar.appendChild(watchTag);
+      }
+    } else if (isMyTurn()) {
+      const yourTag = document.createElement("div");
+      yourTag.className = "watching-hand-tag turn-banner-you";
+      yourTag.textContent = "YOUR TURN!";
+      els.remoteHoverBar.appendChild(yourTag);
     }
   }
 
@@ -249,6 +282,7 @@ function syncOnline() {
 }
 
 function applySnapshot(snap) {
+  const wasPath = Boolean(state.pendingPath);
   state.players = snap.players;
   state.activePlayerIdx = snap.activePlayerIdx;
   state.wave = snap.wave;
@@ -270,6 +304,14 @@ function applySnapshot(snap) {
   state.gameOver = snap.gameOver;
   state.busy = snap.busy;
 
+  if (!wasPath && state.pendingPath) {
+    state.mapMinimized = false;
+    state.mapPeekOpen = false;
+  } else if (wasPath && !state.pendingPath) {
+    state.mapMinimized = false;
+    if (!state.mapPeekOpen && typeof closeMapOverlay === "function") closeMapOverlay();
+  }
+
   els.battleLog.textContent = state.battleLog;
   render();
   syncModalsFromState();
@@ -278,6 +320,12 @@ function applySnapshot(snap) {
 
 function syncModalsFromState() {
   if (net.inLobby) return;
+
+  if (!state.pendingPath && !state.mapPeekOpen && typeof closeMapOverlay === "function") {
+    closeMapOverlay();
+  } else if (state.mapPeekOpen && state.stageMap && typeof renderMapOverlay === "function") {
+    renderMapOverlay();
+  }
 
   if (state.gameOver) {
     showEndModal(state.gameOver.title, state.gameOver.subtitle);
@@ -735,6 +783,21 @@ function hostOnlineRoom(playerName) {
       return;
     }
 
+    if (data.type === "pingMarker") {
+      if (!existingClient) return;
+      const payload = {
+        type: "pingMarker",
+        playerIdx: existingClient.playerIdx,
+        playerName: existingClient.name,
+        scope: data.scope || "game",
+        rx: Math.max(0, Math.min(1, Number(data.rx) || 0.5)),
+        ry: Math.max(0, Math.min(1, Number(data.ry) || 0.5))
+      };
+      broadcastToClients(payload);
+      if (typeof renderPingMarker === "function") renderPingMarker(payload);
+      return;
+    }
+
     if (data.type === "action") {
       if (!existingClient) return;
       handleOnlineClientAction(existingClient.playerIdx, data);
@@ -873,6 +936,12 @@ function joinOnlineRoom(playerName, rawCode, isReconnect = false) {
         delete net.hoverStates[data.playerIdx];
       }
       renderRemoteHovers();
+      return;
+    }
+
+    if (data.type === "pingMarker") {
+      if (data.playerIdx === net.myPlayerIdx) return;
+      if (typeof renderPingMarker === "function") renderPingMarker(data);
       return;
     }
 

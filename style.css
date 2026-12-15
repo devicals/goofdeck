@@ -2613,3 +2613,185 @@ body {
   font-weight: 900;
   color: #000;
 }
+
+.map-btn {
+  background: #fde68a;
+}
+
+.map-btn-alert {
+  background: #ffe600;
+  animation: mapBtnPulse 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes mapBtnPulse {
+  0% { box-shadow: 3px 3px 0 #000; }
+  100% { box-shadow: 0 0 0 3px #ffe600, 3px 3px 0 #000; }
+}
+
+.map-overlay {
+  z-index: 55;
+}
+
+.map-overlay-box {
+  max-width: 1120px;
+}
+
+.map-node.preview-next .map-node-icon {
+  background: rgba(255, 230, 0, 0.2);
+  box-shadow: 0 0 0 2px #000;
+}
+
+.shop-cards-row .card-tooltip {
+  display: none !important;
+}
+
+.floating-card-tip {
+  position: fixed;
+  z-index: 90;
+  width: 245px;
+  background: #fffef0;
+  color: #000;
+  border: 3px solid #000;
+  box-shadow: 5px 5px 0 #000;
+  padding: 7px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.28;
+  text-align: center;
+  pointer-events: none;
+}
+
+.floating-card-tip strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.84rem;
+  text-decoration: underline;
+}
+
+.tip-upg-now {
+  color: #334155;
+  margin-bottom: 4px;
+}
+
+.tip-upg-now span {
+  font-weight: 900;
+}
+
+.tip-upg-next {
+  background: #dcfce7;
+  border: 2px solid #000;
+  padding: 3px 6px;
+  color: #14532d;
+  font-weight: 900;
+}
+
+.card.not-your-turn {
+  cursor: not-allowed;
+}
+
+.card.not-your-turn .card-img-clip,
+.card.not-your-turn .card-fallback-body,
+.card.not-your-turn .card-cost-float,
+.card.not-your-turn .card-upgrade-tape,
+.card.not-your-turn .throw-gun-btn {
+  filter: grayscale(1) brightness(0.76);
+  opacity: 0.72;
+}
+
+.card.not-your-turn:hover {
+  transform: translateY(-6px) rotate(0deg);
+  z-index: 25;
+}
+
+.turn-banner-you {
+  background: #4ade80;
+  color: #000;
+  font-size: 0.88rem;
+  letter-spacing: 0.5px;
+}
+
+.turn-banner-wait {
+  background: #cbd5e1;
+  color: #1e293b;
+  font-size: 0.84rem;
+}
+
+.ping-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 95;
+  overflow: hidden;
+}
+
+.ping-marker {
+  position: fixed;
+  width: 42px;
+  height: 42px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  animation: pingFade 1.8s ease-out forwards;
+}
+
+.ping-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 3.5px solid #ffe600;
+  outline: 2px solid #000;
+  transform: translate(-50%, -50%);
+  animation: pingRing 0.9s ease-out infinite;
+}
+
+.ping-ring-2 {
+  border-color: #ff2e2e;
+  animation-delay: 0.45s;
+}
+
+.ping-icon {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(3px 3px 0 #000);
+  animation: pingPop 0.24s cubic-bezier(0.2, 1.55, 0.5, 1);
+}
+
+.ping-icon svg {
+  display: block;
+}
+
+.ping-who {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #fffef0;
+  color: #000;
+  border: 2px solid #000;
+  box-shadow: 2px 2px 0 #000;
+  padding: 0 6px;
+  font-size: 0.7rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+@keyframes pingPop {
+  0% { transform: scale(0.2) rotate(-18deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes pingRing {
+  0% { width: 22px; height: 22px; opacity: 0.95; }
+  100% { width: 88px; height: 88px; opacity: 0; }
+}
+
+@keyframes pingFade {
+  0%, 72% { opacity: 1; }
+  100% { opacity: 0; }
+}

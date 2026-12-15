@@ -4,7 +4,7 @@ const missingImages = new Set();
 
 let runGen = 0;
 let sfxEnabled = true;
-let sfxVolume = 0.75;
+let sfxVolume = 0.5;
 try {
   const savedVol = localStorage.getItem("goofdeck_sfx_vol");
   if (savedVol !== null && !Number.isNaN(Number(savedVol))) {
@@ -35,6 +35,8 @@ const state = {
   lastRelicsGained: [],
   gameOver: null,
   modalMode: null,
+  mapPeekOpen: false,
+  mapMinimized: false,
   busy: false
 };
 
@@ -57,6 +59,7 @@ const els = {
   drawPileBtn: document.getElementById("draw-pile-btn"),
   discardPileBtn: document.getElementById("discard-pile-btn"),
   deckBtn: document.getElementById("deck-btn"),
+  mapBtn: document.getElementById("map-btn"),
   settingsBtn: document.getElementById("settings-btn"),
   devBtn: document.getElementById("dev-btn"),
   reconnectBtn: document.getElementById("reconnect-btn"),
@@ -76,7 +79,14 @@ const els = {
   modalSubtitle: document.getElementById("modal-subtitle"),
   modalCustom: document.getElementById("modal-custom"),
   modalCards: document.getElementById("modal-cards"),
-  modalActions: document.getElementById("modal-actions")
+  modalActions: document.getElementById("modal-actions"),
+  mapOverlay: document.getElementById("map-overlay"),
+  mapTitle: document.getElementById("map-title"),
+  mapSubtitle: document.getElementById("map-subtitle"),
+  mapContent: document.getElementById("map-content"),
+  mapActions: document.getElementById("map-actions"),
+  floatingCardTip: document.getElementById("floating-card-tip"),
+  pingLayer: document.getElementById("ping-layer")
 };
 
 if (typeof SFX !== "undefined" && SFX.setVolume) SFX.setVolume(sfxVolume);
@@ -232,6 +242,109 @@ function preloadAllArt() {
   queueBgArt("images/campfire.png");
   Object.values(CARD_LIBRARY).forEach((def) => queueBgArt(def.image));
   setTimeout(pumpPreloadQueue, 800);
+}
+
+function showFloatingCardTip(anchorEl, cardObj, playerRef, isUpgradePreview = false) {
+  if (!els.floatingCardTip || !anchorEl || !cardObj) return;
+  const def = CARD_LIBRARY[cardObj.id];
+  if (!def) return;
+  const lvl = cardObj.level || 1;
+  const plus = lvl > 1 ? ` +${lvl - 1}` : "";
+
+  if (isUpgradePreview) {
+    const nextCard = { ...cardObj, level: lvl + 1 };
+    const nowDesc = getCardDesc(cardObj, playerRef, true, true);
+    const nextDesc = getCardDesc(nextCard, playerRef, true, true);
+    els.floatingCardTip.innerHTML = `
+      <strong>${def.name}${plus} &rarr; +${lvl}</strong>
+      <div class="tip-upg-now"><span>Now:</span> ${nowDesc}</div>
+      <div class="tip-upg-next"><span>After +1:</span> ${nextDesc}</div>
+    `;
+  } else {
+    const descHtml = getCardDesc(cardObj, playerRef, true, true);
+    els.floatingCardTip.innerHTML = `<strong>${def.name}${plus}</strong><div>${descHtml}</div>`;
+  }
+
+  els.floatingCardTip.classList.remove("hidden");
+  const rect = anchorEl.getBoundingClientRect();
+  const tipRect = els.floatingCardTip.getBoundingClientRect();
+
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+
+  let top = rect.top - tipRect.height - 10;
+  if (top < 8) {
+    top = Math.min(window.innerHeight - tipRect.height - 8, rect.bottom + 10);
+  }
+
+  els.floatingCardTip.style.left = `${Math.round(left)}px`;
+  els.floatingCardTip.style.top = `${Math.round(top)}px`;
+}
+
+function hideFloatingCardTip() {
+  if (els.floatingCardTip) els.floatingCardTip.classList.add("hidden");
+}
+
+function attachFloatingCardTip(cardEl, cardObj, playerRef, isUpgradePreview = false) {
+  cardEl.addEventListener("mouseenter", () => showFloatingCardTip(cardEl, cardObj, playerRef, isUpgradePreview));
+  cardEl.addEventListener("mouseleave", hideFloatingCardTip);
+}
+
+function getPingContainer(scope) {
+  if (scope === "map" && els.mapOverlay && !els.mapOverlay.classList.contains("hidden")) {
+    return els.mapOverlay.querySelector(".map-overlay-box") || els.gameContainer;
+  }
+  if (scope === "modal" && els.modalOverlay && !els.modalOverlay.classList.contains("hidden")) {
+    return els.modalOverlay.querySelector(".modal-box") || els.gameContainer;
+  }
+  return els.gameContainer;
+}
+
+function renderPingMarker(data) {
+  if (!els.pingLayer || !data) return;
+  const container = getPingContainer(data.scope || "game");
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  const x = rect.left + Math.max(0, Math.min(1, Number(data.rx) || 0.5)) * rect.width;
+  const y = rect.top + Math.max(0, Math.min(1, Number(data.ry) || 0.5)) * rect.height;
+
+  while (els.pingLayer.children.length >= 40) {
+    els.pingLayer.firstElementChild.remove();
+  }
+
+  const marker = document.createElement("div");
+  marker.className = "ping-marker";
+  marker.style.left = `${Math.round(x)}px`;
+  marker.style.top = `${Math.round(y)}px`;
+
+  const ring1 = document.createElement("div");
+  ring1.className = "ping-ring";
+  marker.appendChild(ring1);
+
+  const ring2 = document.createElement("div");
+  ring2.className = "ping-ring ping-ring-2";
+  marker.appendChild(ring2);
+
+  const icon = document.createElement("div");
+  icon.className = "ping-icon";
+  icon.innerHTML = `<svg viewBox="0 0 44 44" width="42" height="42" aria-hidden="true">
+    <polygon points="22,2 42,22 22,42 2,22" fill="#ffe600" stroke="#000" stroke-width="3.5" stroke-linejoin="round"/>
+    <polygon points="22,7.5 36.5,22 22,36.5 7.5,22" fill="#ff2e2e" stroke="#000" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M22 13 L22 24.5" stroke="#fffef0" stroke-width="4.4" stroke-linecap="round"/>
+    <circle cx="22" cy="30.2" r="2.4" fill="#fffef0"/>
+  </svg>`;
+  marker.appendChild(icon);
+
+  if (data.playerName) {
+    const who = document.createElement("div");
+    who.className = "ping-who";
+    who.textContent = data.playerName;
+    marker.appendChild(who);
+  }
+
+  els.pingLayer.appendChild(marker);
+  playSfx("ping", false);
+  setTimeout(() => marker.remove(), 1800);
 }
 
 function playSfx(name, broadcast = true) {
@@ -609,8 +722,11 @@ function startRunWithNames(names) {
   state.pendingEvent = null;
   state.lastRelicsGained = [];
   state.gameOver = null;
+  state.mapPeekOpen = false;
+  state.mapMinimized = false;
   net.hoverStates = {};
   closeModal();
+  if (typeof closeMapOverlay === "function") closeMapOverlay();
   syncOnline();
   render();
   syncModalsFromState();
@@ -631,6 +747,9 @@ function startBattle(waveNum, nodeType = "fight") {
   state.wave = waveNum;
   state.nodeType = nodeType;
   state.busy = false;
+  if (!state.stageMap && typeof generateStageMap === "function") {
+    state.stageMap = generateStageMap(waveNum);
+  }
   state.pendingClassPick = null;
   state.pendingTape = null;
   state.pendingAllyPick = null;
@@ -641,6 +760,9 @@ function startBattle(waveNum, nodeType = "fight") {
   state.pendingCampfire = null;
   state.pendingEvent = null;
   state.lastRelicsGained = [];
+  state.mapPeekOpen = false;
+  state.mapMinimized = false;
+  if (typeof closeMapOverlay === "function") closeMapOverlay();
   net.hoverStates = {};
 
   state.enemies = spawnWaveEnemies(waveNum, nodeType);
@@ -2523,8 +2645,13 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
   const cantAfford = !isModalCard && p.energy < cost;
   const gunSpent = !isModalCard && cardObj.id === "gun" && p.gunFiredThisTurn;
   const notTurn = !isModalCard && !isMyTurn();
-  if (cantAfford || gunSpent || (notTurn && !watchingOther)) div.classList.add("unplayable");
-  else if (!isModalCard && !watchingOther) div.classList.add("playable");
+  if (notTurn) {
+    div.classList.add("not-your-turn");
+  } else if (cantAfford || gunSpent) {
+    div.classList.add("unplayable");
+  } else if (!isModalCard && !watchingOther) {
+    div.classList.add("playable");
+  }
   if (watchingOther) div.classList.add("view-only");
 
   if (lvl > 1) {
@@ -2801,15 +2928,26 @@ function render() {
   const handPlayer = displayedPlayer();
   if (!p || !handPlayer) return;
 
-  const inNode = Boolean(
-    state.pendingClassPick || state.pendingPath || state.pendingShop || state.pendingCampfire || state.pendingEvent
-  );
-  els.enemiesRow.classList.toggle("hidden", inNode);
-  els.arenaNode.classList.toggle("hidden", !inNode);
-  els.handScroll.classList.toggle("hidden", inNode);
-  els.endTurnBtn.classList.toggle("hidden", inNode);
+  hideFloatingCardTip();
 
-  if (!inNode) renderEnemies();
+  const inNode = Boolean(
+    state.pendingClassPick || state.pendingShop || state.pendingCampfire || state.pendingEvent
+  );
+  const hideCombatUi = inNode || Boolean(state.pendingPath);
+  els.enemiesRow.classList.toggle("hidden", hideCombatUi);
+  els.arenaNode.classList.toggle("hidden", !inNode);
+  els.handScroll.classList.toggle("hidden", hideCombatUi);
+  els.endTurnBtn.classList.toggle("hidden", hideCombatUi);
+
+  if (els.mapBtn) {
+    const canShowMap = Boolean(state.stageMap) && !state.pendingClassPick;
+    els.mapBtn.classList.toggle("hidden", !canShowMap);
+    const needsPick = Boolean(state.pendingPath);
+    els.mapBtn.classList.toggle("map-btn-alert", needsPick && state.mapMinimized);
+    els.mapBtn.textContent = needsPick && state.mapMinimized ? "MAP (!)" : "MAP";
+  }
+
+  if (!hideCombatUi) renderEnemies();
   renderRelicsBar();
   renderPartyBar();
   updateReconnectBtn();
@@ -2845,8 +2983,9 @@ function render() {
   els.energyNum.textContent = p.energy;
   els.maxEnergyNum.textContent = getEffectiveMaxEnergy(p);
 
-  if (!inNode) {
+  if (!hideCombatUi) {
     els.hand.innerHTML = "";
+    els.hand.classList.toggle("not-my-turn", !myTurnNow && net.mode !== "solo");
     const count = handPlayer.hand.length;
     const availW = Math.max(320, (els.handScroll.clientWidth || window.innerWidth) - 48);
     const cardW = 158;
@@ -2864,7 +3003,35 @@ function render() {
 }
 
 window.addEventListener("resize", () => {
+  hideFloatingCardTip();
   if (state.players.length > 0) render();
+  if (els.mapOverlay && !els.mapOverlay.classList.contains("hidden") && typeof renderMapOverlay === "function") {
+    renderMapOverlay();
+  }
+});
+
+window.addEventListener("scroll", hideFloatingCardTip, true);
+
+window.addEventListener("contextmenu", (e) => {
+  const tag = e.target && e.target.tagName ? e.target.tagName : "";
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  e.preventDefault();
+
+  let scope = "game";
+  if (els.mapOverlay && !els.mapOverlay.classList.contains("hidden")) {
+    const mapBox = els.mapOverlay.querySelector(".map-overlay-box");
+    if (mapBox && mapBox.contains(e.target)) scope = "map";
+  } else if (els.modalOverlay && !els.modalOverlay.classList.contains("hidden")) {
+    const modBox = els.modalOverlay.querySelector(".modal-box");
+    if (modBox && modBox.contains(e.target)) scope = "modal";
+  }
+
+  const container = getPingContainer(scope);
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+  if (typeof sendPingMarker === "function") sendPingMarker(scope, rx, ry);
 });
 
 window.addEventListener("keydown", (e) => {
@@ -2878,7 +3045,27 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
+  if (e.key === "Escape") {
+    if (els.mapOverlay && !els.mapOverlay.classList.contains("hidden")) {
+      if (state.pendingPath) state.mapMinimized = true;
+      closeMapOverlay();
+      render();
+      return;
+    }
+    if (state.modalMode === "viewer" && !net.inLobby) {
+      closeModal();
+      return;
+    }
+  }
+
+  if ((e.key === "m" || e.key === "M") && state.stageMap && !state.pendingClassPick && !net.inLobby) {
+    e.preventDefault();
+    toggleMapOverlay();
+    return;
+  }
+
   if (state.modalMode) return;
+  if (els.mapOverlay && !els.mapOverlay.classList.contains("hidden")) return;
 
   const inNode = Boolean(
     state.pendingClassPick || state.pendingPath || state.pendingShop || state.pendingCampfire || state.pendingEvent
@@ -2920,6 +3107,19 @@ els.endTurnBtn.onclick = () => {
     return;
   }
   finishPlayerTurn(false);
+};
+
+els.mapBtn.onclick = () => {
+  playSfx("card", false);
+  toggleMapOverlay();
+};
+
+els.mapOverlay.onclick = (e) => {
+  if (e.target === els.mapOverlay) {
+    if (state.pendingPath) state.mapMinimized = true;
+    closeMapOverlay();
+    render();
+  }
 };
 
 els.settingsBtn.onclick = () => {

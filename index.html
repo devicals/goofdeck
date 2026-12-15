@@ -80,6 +80,7 @@
             <span>WAVE <strong id="wave-num">1</strong></span>
           </div>
 
+          <button id="map-btn" class="hud-btn map-btn" title="open stage map (M)">MAP</button>
           <button id="settings-btn" class="hud-btn settings-btn" title="settings, saves & account">SETTINGS</button>
           <button id="dev-btn" class="hud-btn dev-btn hidden" title="owner dev menu (F9)">DEV</button>
           <button id="reconnect-btn" class="hud-btn reconnect-btn hidden" title="reconnect to previous room">RECONNECT</button>
@@ -100,6 +101,18 @@
       <div id="modal-actions" class="modal-actions"></div>
     </div>
   </div>
+
+  <div id="map-overlay" class="modal-overlay map-overlay hidden">
+    <div class="modal-box map-overlay-box">
+      <h2 id="map-title">stage map</h2>
+      <p id="map-subtitle"></p>
+      <div id="map-content" class="modal-custom"></div>
+      <div id="map-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <div id="floating-card-tip" class="floating-card-tip hidden"></div>
+  <div id="ping-layer" class="ping-layer"></div>
 
   <script src="sounds.js"></script>
   <script src="data.js"></script>

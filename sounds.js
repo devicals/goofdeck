@@ -10,24 +10,26 @@ const SFX = (() => {
     smoke: "block"
   };
 
+  const OUTPUT_SCALE = 0.52;
+
   const VOLUMES = {
-    card: 0.6,
-    hit: 0.75,
-    hurt: 0.75,
-    block: 0.7,
-    click: 0.7,
-    bang: 0.9,
-    reload: 0.7,
-    yeet: 0.75,
-    stun: 0.75,
-    heal: 0.65,
-    tape: 0.75,
-    snatch: 0.75,
-    win: 0.75,
-    lose: 0.8,
-    coin: 0.7,
-    gulp: 0.7,
-    smoke: 0.7
+    card: 0.5,
+    hit: 0.62,
+    hurt: 0.62,
+    block: 0.58,
+    click: 0.58,
+    bang: 0.72,
+    reload: 0.58,
+    yeet: 0.62,
+    stun: 0.62,
+    heal: 0.55,
+    tape: 0.62,
+    snatch: 0.62,
+    win: 0.62,
+    lose: 0.68,
+    coin: 0.58,
+    gulp: 0.58,
+    smoke: 0.58
   };
 
   const SOUND_NAMES = Object.keys(VOLUMES);
@@ -42,7 +44,13 @@ const SFX = (() => {
   const preloadQueue = [...SOUND_NAMES];
   let activeFetches = 0;
   let ctx = null;
-  let masterVolume = 0.75;
+  let masterVolume = 0.5;
+
+  function scaledGain(baseVol) {
+    if (masterVolume <= 0) return 0;
+    const curved = Math.pow(masterVolume, 2);
+    return Math.max(0, Math.min(1, baseVol * curved * OUTPUT_SCALE));
+  }
 
   function getCtx() {
     if (!ctx) {
@@ -107,18 +115,42 @@ const SFX = (() => {
     src.buffer = buf;
 
     const gain = c.createGain();
-    const baseVol = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.75;
-    gain.gain.value = Math.max(0, Math.min(1, baseVol * masterVolume));
+    const baseVol = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.6;
+    gain.gain.value = scaledGain(baseVol);
 
     src.connect(gain);
     gain.connect(c.destination);
     src.start(0, trimOffsets[name] || 0);
   }
 
+  function playSynthPing() {
+    const c = getCtx();
+    if (!c || masterVolume <= 0) return;
+    const now = c.currentTime;
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    const peak = scaledGain(0.36);
+    if (peak <= 0) return;
+
+    const pitch = 0.95 + Math.random() * 0.16;
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(880 * pitch, now);
+    osc.frequency.setValueAtTime(1240 * pitch, now + 0.05);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(peak, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+    osc.connect(gain);
+    gain.connect(c.destination);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
   function initHtmlFallback(name, playAfter = false) {
     const a = new Audio(`sounds/${name}.mp3`);
     a.preload = "auto";
-    a.volume = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.75;
+    a.volume = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.6;
     a.onerror = () => {
       missing.add(name);
       delete htmlFallback[name];
@@ -126,7 +158,7 @@ const SFX = (() => {
     htmlFallback[name] = a;
     if (playAfter && masterVolume > 0) {
       const clone = a.cloneNode(true);
-      clone.volume = Math.max(0, Math.min(1, a.volume * masterVolume));
+      clone.volume = scaledGain(a.volume);
       clone.play().catch(() => {});
     }
   }
@@ -202,6 +234,10 @@ const SFX = (() => {
 
     play(rawName) {
       if (masterVolume <= 0) return;
+      if (rawName === "ping") {
+        playSynthPing();
+        return;
+      }
       let name = ALIASES[rawName] || rawName;
       if (missing.has(name) && FALLBACKS[name]) {
         name = FALLBACKS[name];
@@ -220,7 +256,7 @@ const SFX = (() => {
 
       if (htmlFallback[name]) {
         const clone = htmlFallback[name].cloneNode(true);
-        clone.volume = Math.max(0, Math.min(1, htmlFallback[name].volume * masterVolume));
+        clone.volume = scaledGain(htmlFallback[name].volume);
         clone.play().catch(() => {});
         return;
       }

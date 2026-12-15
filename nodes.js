@@ -515,24 +515,43 @@ function generateStageMap(startWave) {
     const incoming = new Set();
 
     cur.forEach((node, i) => {
+      const allowedIdx = nxt
+        .map((n, j) => (node.type === "shop" && n.type === "shop" ? -1 : j))
+        .filter((j) => j !== -1);
+      const targets = allowedIdx.length > 0 ? allowedIdx : nxt.map((_, j) => j);
+
       if (cur.length === 1) {
-        node.next = nxt.map((_, j) => j);
+        node.next = [...targets];
       } else if (nxt.length === 1) {
         node.next = [0];
       } else {
-        const primary = Math.min(i, nxt.length - 1);
+        const primary = targets.reduce(
+          (best, j) => (Math.abs(j - i) < Math.abs(best - i) ? j : best),
+          targets[0]
+        );
         node.next.push(primary);
-        if (Math.random() < 0.55) {
-          const alt = primary + 1 < nxt.length ? primary + 1 : primary - 1;
-          if (alt >= 0 && !node.next.includes(alt)) node.next.push(alt);
+        if (Math.random() < 0.55 && targets.length > 1) {
+          const others = targets.filter((j) => j !== primary);
+          const alt = others.reduce(
+            (best, j) => (Math.abs(j - primary) < Math.abs(best - primary) ? j : best),
+            others[0]
+          );
+          if (!node.next.includes(alt)) node.next.push(alt);
         }
       }
       node.next.forEach((j) => incoming.add(j));
     });
 
-    nxt.forEach((_, j) => {
+    nxt.forEach((nextNode, j) => {
       if (!incoming.has(j)) {
-        const srcIdx = Math.min(j, cur.length - 1);
+        const validSources = cur
+          .map((n, i) => (nextNode.type === "shop" && n.type === "shop" ? -1 : i))
+          .filter((i) => i !== -1);
+        const pool = validSources.length > 0 ? validSources : cur.map((_, i) => i);
+        const srcIdx = pool.reduce(
+          (best, i) => (Math.abs(i - j) < Math.abs(best - j) ? i : best),
+          pool[0]
+        );
         if (!cur[srcIdx].next.includes(j)) cur[srcIdx].next.push(j);
       }
     });
@@ -568,6 +587,8 @@ function openPathChoices() {
   const nextWave = state.wave + 1;
   const clickableIds = getClickableMapNodeIds(state.stageMap);
 
+  state.mapMinimized = false;
+  state.mapPeekOpen = false;
   state.pendingPath = { nextWave, clickableIds, votes: {} };
   if (state.modalMode && state.modalMode !== "viewer") closeModal();
   if (typeof autoSaveRun === "function") autoSaveRun(true);
@@ -578,6 +599,14 @@ function openPathChoices() {
 
 function applyPathVote(playerIdx, choiceId) {
   if (!state.pendingPath || !state.pendingPath.clickableIds.includes(choiceId)) return;
+  if (state.pendingPath.votes[playerIdx] === choiceId) {
+    delete state.pendingPath.votes[playerIdx];
+    playSfx("card");
+    syncOnline();
+    render();
+    syncModalsFromState();
+    return;
+  }
   state.pendingPath.votes[playerIdx] = choiceId;
   playSfx("card");
   checkPathVoteComplete();
@@ -627,6 +656,9 @@ function checkPathVoteComplete() {
 
   const nextWave = state.pendingPath.nextWave;
   state.pendingPath = null;
+  state.mapMinimized = false;
+  state.mapPeekOpen = false;
+  closeMapOverlay();
   enterNode(nextWave, chosenNode.type);
 }
 
@@ -719,20 +751,57 @@ function drawMapLines(mapBody, svgEl, map) {
   }
 }
 
-function showPathModal() {
-  if (state.modalMode && state.modalMode !== "viewer") closeModal();
+function closeMapOverlay() {
+  if (!els.mapOverlay) return;
+  els.mapOverlay.classList.add("hidden");
+  state.mapPeekOpen = false;
+}
+
+function openMapOverlay(isPeek = false) {
+  if (!state.stageMap || !els.mapOverlay) return;
+  if (isPeek) {
+    state.mapPeekOpen = true;
+    state.mapMinimized = false;
+  }
+  renderMapOverlay();
+}
+
+function toggleMapOverlay() {
+  if (!state.stageMap || !els.mapOverlay) return;
+  const isOpen = !els.mapOverlay.classList.contains("hidden");
+  if (isOpen) {
+    if (state.pendingPath) {
+      state.mapMinimized = true;
+    }
+    closeMapOverlay();
+    render();
+  } else {
+    state.mapMinimized = false;
+    openMapOverlay(!state.pendingPath);
+    render();
+  }
+}
+
+function renderMapOverlay() {
   const map = state.stageMap;
-  const clickable = state.pendingPath.clickableIds;
-  const myVote = state.pendingPath.votes[net.mode === "solo" ? 0 : net.myPlayerIdx];
+  if (!map || !els.mapOverlay) return;
 
-  els.arenaNode.innerHTML = "";
+  const isChoosing = Boolean(state.pendingPath);
+  const clickable = isChoosing ? state.pendingPath.clickableIds : [];
+  const previewNext = !isChoosing ? getClickableMapNodeIds(map) : [];
+  const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
+  const myVote = isChoosing ? state.pendingPath.votes[myIdx] : null;
 
-  const titleBar = document.createElement("div");
-  titleBar.className = "arena-title-bar";
-  titleBar.innerHTML = `<h2>map - wave ${state.pendingPath.nextWave}</h2><p>${
-    state.players.length > 1 ? "all players must vote (host = 2 votes)" : "pick where to go next"
-  }</p>`;
-  els.arenaNode.appendChild(titleBar);
+  els.mapTitle.textContent = isChoosing
+    ? `map - wave ${state.pendingPath.nextWave}`
+    : `stage map (wave ${state.wave})`;
+  els.mapSubtitle.textContent = isChoosing
+    ? state.players.length > 1
+      ? "all players must vote (host = 2 votes) • click your choice again to unchoose"
+      : "pick where to go next"
+    : "viewing current stage progress (press M or close to return)";
+  els.mapContent.innerHTML = "";
+  els.mapActions.innerHTML = "";
 
   const mapWrap = document.createElement("div");
   mapWrap.className = "map-wrap";
@@ -758,7 +827,7 @@ function showPathModal() {
   colsEl.className = "map-cols";
   mapBody.appendChild(colsEl);
   mapWrap.appendChild(mapBody);
-  els.arenaNode.appendChild(mapWrap);
+  els.mapContent.appendChild(mapWrap);
 
   map.cols.forEach((colNodes, c) => {
     const colEl = document.createElement("div");
@@ -768,6 +837,7 @@ function showPathModal() {
       const isCurrent = map.currentCol === c && map.cols[c][map.currentIdx]?.id === node.id;
       const isVisited = map.visited.includes(node.id);
       const isNext = clickable.includes(node.id);
+      const isPreviewNext = previewNext.includes(node.id);
 
       const nodeEl = document.createElement("div");
       nodeEl.className = "map-node";
@@ -777,6 +847,7 @@ function showPathModal() {
       if (isCurrent) nodeEl.classList.add("current");
       else if (isVisited) nodeEl.classList.add("done");
       else if (isNext) nodeEl.classList.add("next");
+      else if (isPreviewNext) nodeEl.classList.add("preview-next");
       else nodeEl.classList.add("locked");
 
       if (myVote === node.id) nodeEl.classList.add("voted");
@@ -804,24 +875,28 @@ function showPathModal() {
 
       const tip = document.createElement("div");
       tip.className = "map-node-tip";
-      tip.textContent = getNodeTooltipText(node.type);
+      tip.textContent = myVote === node.id
+        ? `${getNodeTooltipText(node.type)} (click again to unchoose)`
+        : getNodeTooltipText(node.type);
       nodeEl.appendChild(tip);
 
-      const votesDiv = document.createElement("div");
-      votesDiv.className = "path-votes";
-      Object.keys(state.pendingPath.votes).forEach((pIdxStr) => {
-        if (state.pendingPath.votes[pIdxStr] === node.id) {
-          const pIdx = Number(pIdxStr);
-          const pl = state.players[pIdx];
-          if (pl && !pl.disconnected) {
-            const v = document.createElement("span");
-            v.className = "vote-tag";
-            v.textContent = pIdx === 0 && state.players.length > 1 ? `${pl.name} (2x)` : pl.name;
-            votesDiv.appendChild(v);
+      if (isChoosing) {
+        const votesDiv = document.createElement("div");
+        votesDiv.className = "path-votes";
+        Object.keys(state.pendingPath.votes).forEach((pIdxStr) => {
+          if (state.pendingPath.votes[pIdxStr] === node.id) {
+            const pIdx = Number(pIdxStr);
+            const pl = state.players[pIdx];
+            if (pl && !pl.disconnected) {
+              const v = document.createElement("span");
+              v.className = "vote-tag";
+              v.textContent = pIdx === 0 && state.players.length > 1 ? `${pl.name} (2x)` : pl.name;
+              votesDiv.appendChild(v);
+            }
           }
-        }
-      });
-      if (votesDiv.children.length > 0) nodeEl.appendChild(votesDiv);
+        });
+        if (votesDiv.children.length > 0) nodeEl.appendChild(votesDiv);
+      }
 
       if (isNext) {
         nodeEl.onclick = () => {
@@ -837,8 +912,28 @@ function showPathModal() {
     colsEl.appendChild(colEl);
   });
 
-  log(`wave ${state.pendingPath.nextWave}: pick a node on the map`);
+  const actionBtn = document.createElement("button");
+  actionBtn.className = "modal-btn";
+  actionBtn.textContent = isChoosing ? "hide map" : "close";
+  actionBtn.onclick = () => {
+    if (isChoosing) state.mapMinimized = true;
+    closeMapOverlay();
+    render();
+  };
+  els.mapActions.appendChild(actionBtn);
+
+  els.mapOverlay.classList.remove("hidden");
+  if (isChoosing) log(`wave ${state.pendingPath.nextWave}: pick a node on the map`);
   requestAnimationFrame(() => drawMapLines(mapBody, svgEl, map));
+}
+
+function showPathModal() {
+  if (state.modalMode && state.modalMode !== "viewer") closeModal();
+  if (state.mapMinimized) {
+    closeMapOverlay();
+    return;
+  }
+  renderMapOverlay();
 }
 
 function getCardPrice(cardId) {
@@ -1009,6 +1104,7 @@ function checkShopComplete() {
 
 function showShopModal() {
   if (state.modalMode && state.modalMode !== "viewer") closeModal();
+  if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
   const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
   const p = state.players[myIdx];
   const isDone = Boolean(state.pendingShop.donePlayers[myIdx]);
@@ -1067,7 +1163,9 @@ function showShopModal() {
       const wrap = document.createElement("div");
       wrap.className = "reward-wrap";
       const cardEl = buildCardElement(cardObj, -1, true, 0, p);
+      attachFloatingCardTip(cardEl, cardObj, p, !isRem);
       cardEl.onclick = () => {
+        hideFloatingCardTip();
         state.shopSubMode = null;
         if (net.mode === "client") sendClientAction({ action: isRem ? "shopRemoveCard" : "shopUpgradeCard", deckIdx });
         else if (isRem) applyShopRemoveCard(myIdx, deckIdx);
@@ -1087,6 +1185,7 @@ function showShopModal() {
     backBtn.className = "modal-btn";
     backBtn.textContent = "back to shop";
     backBtn.onclick = () => {
+      hideFloatingCardTip();
       state.shopSubMode = null;
       showShopModal();
     };
@@ -1114,6 +1213,7 @@ function showShopModal() {
     const cardEl = buildCardElement(cardObj, -1, true, 0, p);
     cardEl.classList.add("view-only");
     if (bought) cardEl.style.opacity = "0.35";
+    attachFloatingCardTip(cardEl, cardObj, p, false);
 
     const caption = document.createElement("div");
     caption.className = "reward-caption";
@@ -1126,6 +1226,7 @@ function showShopModal() {
       ? "SOLD"
       : `<img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" /> ${price}`;
     buyBtn.onclick = () => {
+      hideFloatingCardTip();
       if (net.mode === "client") sendClientAction({ action: "shopBuyCard", slotIdx });
       else applyShopBuyCard(myIdx, slotIdx);
     };
@@ -1228,6 +1329,7 @@ function showShopModal() {
   leaveBtn.className = "modal-btn";
   leaveBtn.textContent = "leave shop";
   leaveBtn.onclick = () => {
+    hideFloatingCardTip();
     if (net.mode === "client") sendClientAction({ action: "shopLeave" });
     else applyShopLeave(myIdx);
   };
@@ -1310,6 +1412,7 @@ function checkCampfireComplete() {
 
 function showCampfireModal() {
   if (state.modalMode && state.modalMode !== "viewer") closeModal();
+  if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
   const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
   const p = state.players[myIdx];
   const isDone = Boolean(state.pendingCampfire.donePlayers[myIdx]);
@@ -1355,7 +1458,9 @@ function showCampfireModal() {
       const wrap = document.createElement("div");
       wrap.className = "reward-wrap";
       const cardEl = buildCardElement(cardObj, -1, true, 0, p);
+      attachFloatingCardTip(cardEl, cardObj, p, !isRem);
       cardEl.onclick = () => {
+        hideFloatingCardTip();
         state.campfireSubMode = null;
         if (net.mode === "client") {
           sendClientAction({ action: "campfireAction", choice: isRem ? "remove" : "upgrade", targetIdx: deckIdx });
@@ -1377,6 +1482,7 @@ function showCampfireModal() {
     backBtn.className = "modal-btn";
     backBtn.textContent = "back";
     backBtn.onclick = () => {
+      hideFloatingCardTip();
       state.campfireSubMode = null;
       showCampfireModal();
     };
