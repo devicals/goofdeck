@@ -81,51 +81,122 @@ const els = {
 
 if (typeof SFX !== "undefined" && SFX.setVolume) SFX.setVolume(sfxVolume);
 
-let activeImgLoads = 0;
+let activeVisibleLoads = 0;
+let activeBgLoads = 0;
+const activeLoaders = new Map();
+const pendingImageFails = new Map();
+const bgFailedImages = new Set();
 const bgPreloadQueue = [];
 
-function loadArt(imgPath, onReady, isBg = false) {
-  if (!imgPath) return;
+function loadArt(imgPath, onReady, isBg = false, onFail = null) {
+  if (!imgPath) {
+    if (onFail) onFail();
+    return;
+  }
   if (resolvedImages.has(imgPath)) {
     if (onReady) onReady(resolvedImages.get(imgPath));
     return;
   }
-  if (missingImages.has(imgPath)) return;
-  if (pendingImageCallbacks.has(imgPath)) {
-    if (onReady) pendingImageCallbacks.get(imgPath).push(onReady);
+  if (isBg && bgFailedImages.has(imgPath)) {
+    if (onFail) onFail();
     return;
   }
+  if (pendingImageCallbacks.has(imgPath)) {
+    if (onReady) pendingImageCallbacks.get(imgPath).push(onReady);
+    if (onFail) {
+      if (!pendingImageFails.has(imgPath)) pendingImageFails.set(imgPath, []);
+      pendingImageFails.get(imgPath).push(onFail);
+    }
+    return;
+  }
+
   pendingImageCallbacks.set(imgPath, onReady ? [onReady] : []);
-  activeImgLoads += 1;
+  if (onFail) pendingImageFails.set(imgPath, [onFail]);
+
+  let attempt = 0;
+  const maxRetries = isBg ? 0 : 2;
+  const countedAsBg = isBg;
+  if (countedAsBg) activeBgLoads += 1;
+  else activeVisibleLoads += 1;
+
+  const cleanupSlot = () => {
+    activeLoaders.delete(imgPath);
+    if (countedAsBg) activeBgLoads = Math.max(0, activeBgLoads - 1);
+    else activeVisibleLoads = Math.max(0, activeVisibleLoads - 1);
+  };
 
   const finishSuccess = (workingUrl) => {
-    activeImgLoads = Math.max(0, activeImgLoads - 1);
+    cleanupSlot();
+    bgFailedImages.delete(imgPath);
     resolvedImages.set(imgPath, workingUrl);
     const cbs = pendingImageCallbacks.get(imgPath) || [];
     pendingImageCallbacks.delete(imgPath);
+    pendingImageFails.delete(imgPath);
     cbs.forEach((fn) => fn(workingUrl));
     pumpPreloadQueue();
   };
 
   const finishFail = () => {
-    activeImgLoads = Math.max(0, activeImgLoads - 1);
-    missingImages.add(imgPath);
+    cleanupSlot();
+    if (countedAsBg) bgFailedImages.add(imgPath);
+    const failCbs = pendingImageFails.get(imgPath) || [];
     pendingImageCallbacks.delete(imgPath);
+    pendingImageFails.delete(imgPath);
+    failCbs.forEach((fn) => fn());
     pumpPreloadQueue();
   };
 
-  const loader = new Image();
-  loader.decoding = "async";
-  if (!isBg) loader.fetchPriority = "high";
-  loader.onload = () => finishSuccess(imgPath);
-  loader.onerror = finishFail;
-  loader.src = imgPath;
+  const startAttempt = () => {
+    let settled = false;
+    const loader = new Image();
+    activeLoaders.set(imgPath, loader);
+    loader.decoding = "async";
+    if (!countedAsBg) loader.fetchPriority = "high";
+
+    const reqUrl = attempt > 0 ? `${imgPath}?r=${attempt}` : imgPath;
+
+    const handleError = () => {
+      clearTimeout(timer);
+      const hasVisibleWaiters = (pendingImageCallbacks.get(imgPath) || []).length > 0;
+      const retriesAllowed = hasVisibleWaiters ? 2 : maxRetries;
+      if (attempt < retriesAllowed) {
+        attempt += 1;
+        setTimeout(startAttempt, attempt * 600);
+      } else {
+        finishFail();
+      }
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      loader.onload = null;
+      loader.onerror = null;
+      handleError();
+    }, 10000);
+
+    loader.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      finishSuccess(reqUrl);
+    };
+    loader.onerror = () => {
+      if (settled) return;
+      settled = true;
+      handleError();
+    };
+    loader.src = reqUrl;
+  };
+
+  startAttempt();
 }
 
 function pumpPreloadQueue() {
-  while (activeImgLoads < 3 && bgPreloadQueue.length > 0) {
+  if (activeVisibleLoads > 0) return;
+  while (activeBgLoads < 1 && bgPreloadQueue.length > 0) {
     const nextPath = bgPreloadQueue.shift();
-    if (!resolvedImages.has(nextPath) && !missingImages.has(nextPath) && !pendingImageCallbacks.has(nextPath)) {
+    if (!resolvedImages.has(nextPath) && !bgFailedImages.has(nextPath) && !pendingImageCallbacks.has(nextPath)) {
       loadArt(nextPath, null, true);
     }
   }
@@ -136,13 +207,6 @@ function queueBgArt(path) {
 }
 
 function preloadAllArt() {
-  loadArt("images/card_blank.png", (workingUrl) => {
-    document.querySelectorAll(".pile-card-bg").forEach((el) => {
-      el.src = workingUrl;
-      el.style.display = "";
-    });
-  });
-
   queueBgArt("images/coin.png");
   queueBgArt("images/gun_0.png");
   queueBgArt("images/gun_1.png");
@@ -151,12 +215,7 @@ function preloadAllArt() {
   queueBgArt("images/merchant.png");
   queueBgArt("images/campfire.png");
   Object.values(CARD_LIBRARY).forEach((def) => queueBgArt(def.image));
-
-  for (let i = 2; i <= 6; i++) {
-    queueBgArt(`images/gun_${i}.png`);
-    for (let b = 1; b <= i; b++) queueBgArt(`images/gun_${i}b${b}.png`);
-  }
-  setTimeout(pumpPreloadQueue, 400);
+  setTimeout(pumpPreloadQueue, 800);
 }
 
 function playSfx(name, broadcast = true) {

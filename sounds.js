@@ -34,9 +34,13 @@ const SFX = (() => {
   const rawBytes = {};
   const buffers = {};
   const trimOffsets = {};
+  const fetching = new Set();
+  const playOnFetch = new Set();
   const decoding = new Set();
   const missing = new Set();
   const htmlFallback = {};
+  const preloadQueue = [...SOUND_NAMES];
+  let activeFetches = 0;
   let ctx = null;
   let masterVolume = 0.75;
 
@@ -111,7 +115,7 @@ const SFX = (() => {
     src.start(0, trimOffsets[name] || 0);
   }
 
-  function initHtmlFallback(name) {
+  function initHtmlFallback(name, playAfter = false) {
     const a = new Audio(`sounds/${name}.mp3`);
     a.preload = "auto";
     a.volume = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.75;
@@ -120,25 +124,56 @@ const SFX = (() => {
       delete htmlFallback[name];
     };
     htmlFallback[name] = a;
+    if (playAfter && masterVolume > 0) {
+      const clone = a.cloneNode(true);
+      clone.volume = Math.max(0, Math.min(1, a.volume * masterVolume));
+      clone.play().catch(() => {});
+    }
   }
 
-  function preload(name) {
+  function fetchSound(name, wantPlay = false) {
+    if (wantPlay) playOnFetch.add(name);
+    if (buffers[name] || rawBytes[name] || fetching.has(name) || missing.has(name)) return;
+
+    const qIdx = preloadQueue.indexOf(name);
+    if (qIdx !== -1) preloadQueue.splice(qIdx, 1);
+
+    fetching.add(name);
+    activeFetches += 1;
+
     fetch(`sounds/${name}.mp3`)
       .then((res) => {
         if (!res.ok) throw new Error("missing");
         return res.arrayBuffer();
       })
       .then((ab) => {
+        fetching.delete(name);
+        activeFetches = Math.max(0, activeFetches - 1);
         rawBytes[name] = ab;
-        if (ctx) decodeOne(name, false);
+        const shouldPlay = playOnFetch.has(name);
+        playOnFetch.delete(name);
+        if (ctx || shouldPlay) decodeOne(name, shouldPlay);
+        pumpSoundQueue();
       })
       .catch(() => {
+        fetching.delete(name);
+        activeFetches = Math.max(0, activeFetches - 1);
+        const shouldPlay = playOnFetch.has(name);
+        playOnFetch.delete(name);
         if (location.protocol === "file:") {
-          initHtmlFallback(name);
+          initHtmlFallback(name, shouldPlay);
         } else {
           missing.add(name);
         }
+        pumpSoundQueue();
       });
+  }
+
+  function pumpSoundQueue() {
+    while (activeFetches < 2 && preloadQueue.length > 0) {
+      const next = preloadQueue.shift();
+      fetchSound(next, false);
+    }
   }
 
   function unlockAll() {
@@ -151,7 +186,7 @@ const SFX = (() => {
 
   window.addEventListener("pointerdown", unlockAll, { once: true });
   window.addEventListener("keydown", unlockAll, { once: true });
-  SOUND_NAMES.forEach(preload);
+  setTimeout(pumpSoundQueue, 350);
 
   return {
     setVolume(v) {
@@ -187,7 +222,10 @@ const SFX = (() => {
         const clone = htmlFallback[name].cloneNode(true);
         clone.volume = Math.max(0, Math.min(1, htmlFallback[name].volume * masterVolume));
         clone.play().catch(() => {});
+        return;
       }
+
+      fetchSound(name, true);
     }
   };
 })();

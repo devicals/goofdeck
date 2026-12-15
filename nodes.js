@@ -656,17 +656,18 @@ function enterNode(waveNum, type) {
 function loadMapIcon(container, primaryUrl, fallbackUrl, fallbackText) {
   container.textContent = fallbackText;
   if (!primaryUrl) return;
-  loadArt(primaryUrl, (url) => {
-    container.textContent = "";
-    const img = document.createElement("img");
-    img.src = url;
-    img.alt = fallbackText;
-    container.appendChild(img);
-  });
-  if (fallbackUrl) {
-    const probe = new Image();
-    probe.onerror = () => {
-      if (container.querySelector("img")) return;
+  loadArt(
+    primaryUrl,
+    (url) => {
+      container.textContent = "";
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = fallbackText;
+      container.appendChild(img);
+    },
+    false,
+    () => {
+      if (!fallbackUrl || container.querySelector("img")) return;
       loadArt(fallbackUrl, (url) => {
         container.textContent = "";
         const img = document.createElement("img");
@@ -674,9 +675,8 @@ function loadMapIcon(container, primaryUrl, fallbackUrl, fallbackText) {
         img.alt = fallbackText;
         container.appendChild(img);
       });
-    };
-    probe.src = primaryUrl;
-  }
+    }
+  );
 }
 
 function drawMapLines(mapBody, svgEl, map) {

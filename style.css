@@ -2484,3 +2484,132 @@ body {
   width: auto;
   justify-content: flex-end;
 }
+
+#player-statuses:empty {
+  display: none;
+}
+
+.bottom-hud {
+  padding: 6px 10px;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.hud-group {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.hud-right-side {
+  flex-wrap: nowrap;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.hud-piles {
+  gap: 6px;
+}
+
+.hud-box {
+  padding: 4px 8px;
+  gap: 5px;
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+
+.hud-label {
+  font-size: 0.76rem;
+}
+
+.hud-val {
+  font-size: 0.94rem;
+}
+
+.mini-bar {
+  width: 78px;
+  height: 19px;
+}
+
+.pile-card-btn {
+  width: 44px;
+  height: 58px;
+}
+
+.pile-card-count {
+  font-size: 1.12rem;
+}
+
+.hud-btn {
+  padding: 5px 8px;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.end-turn-btn {
+  padding: 6px 12px;
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 1020px) {
+  .bottom-hud {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .hud-group,
+  .hud-right-side {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
+
+.shop-cards-row .card {
+  overflow: hidden;
+  padding: 5px;
+}
+
+.shop-cards-row .card.has-full-art {
+  overflow: visible;
+  padding: 0;
+}
+
+.shop-cards-row .card-fallback-body {
+  overflow: hidden;
+}
+
+.shop-cards-row .card-name {
+  font-size: 0.72rem;
+  line-height: 1.1;
+}
+
+.shop-cards-row .card-cost {
+  width: 20px;
+  height: 20px;
+  font-size: 0.74rem;
+}
+
+.shop-cards-row .card-art {
+  font-size: 0.85rem;
+  margin: 3px 0;
+}
+
+.shop-cards-row .card-desc {
+  font-size: 0.62rem;
+  line-height: 1.15;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lobby-name-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.lobby-label {
+  font-size: 0.84rem;
+  font-weight: 900;
+  color: #000;
+}

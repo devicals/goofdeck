@@ -1280,20 +1280,48 @@ function showOnlineModal() {
   }
 
   const forcedName = typeof getForcedUsername === "function" ? getForcedUsername() : null;
-  if (forcedName) net.myName = forcedName;
+  if (forcedName) {
+    net.myName = forcedName;
+  } else {
+    try {
+      const savedGuest = localStorage.getItem("goofdeck_guest_name");
+      if (savedGuest && savedGuest.trim()) net.myName = savedGuest.trim().slice(0, 14);
+    } catch (e) {}
+  }
+
+  const nameWrap = document.createElement("div");
+  nameWrap.className = "lobby-name-wrap";
+
+  const nameLabel = document.createElement("label");
+  nameLabel.className = "lobby-label";
+  nameLabel.htmlFor = "lobby-name-input";
+  nameLabel.textContent = forcedName
+    ? "your name (from account):"
+    : "your name (type here to rename yourself):";
+  nameWrap.appendChild(nameLabel);
 
   const nameRow = document.createElement("div");
   nameRow.className = "lobby-row";
   const nameInput = document.createElement("input");
+  nameInput.id = "lobby-name-input";
   nameInput.className = "lobby-input";
-  nameInput.placeholder = "your name";
+  nameInput.placeholder = "enter your name";
   nameInput.value = forcedName || net.myName;
   nameInput.maxLength = 14;
   if (forcedName) {
     nameInput.disabled = true;
+  } else {
+    nameInput.oninput = () => {
+      const clean = nameInput.value.trim().slice(0, 14);
+      if (clean) {
+        net.myName = clean;
+        try { localStorage.setItem("goofdeck_guest_name", clean); } catch (e) {}
+      }
+    };
   }
   nameRow.appendChild(nameInput);
-  els.modalCustom.appendChild(nameRow);
+  nameWrap.appendChild(nameRow);
+  els.modalCustom.appendChild(nameWrap);
 
   const hostBtn = document.createElement("button");
   hostBtn.className = "modal-btn modal-btn-green";

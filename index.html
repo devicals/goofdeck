@@ -22,6 +22,7 @@
       <div id="relics-bar" class="relics-bar hidden"></div>
       <div id="remote-hover-bar" class="remote-hover-bar hidden"></div>
       <div id="party-bar" class="party-bar hidden"></div>
+      <div id="player-statuses" class="status-strip"></div>
       <div id="battle-log" class="battle-log">your turn</div>
       <div id="hand-scroll" class="hand-scroll">
         <section id="hand" class="hand"></section>
@@ -54,26 +55,21 @@
           <img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" />
           <span id="player-bux" class="hud-val">25</span>
         </div>
-
-        <div id="player-statuses" class="status-strip"></div>
       </div>
 
       <div class="hud-right-side">
         <div class="hud-group hud-piles">
           <button id="draw-pile-btn" class="pile-card-btn" title="view draw pile">
-            <img src="images/card_blank.png" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
             <span id="draw-count" class="pile-card-count">0</span>
             <span class="pile-card-label">DRAW</span>
           </button>
 
           <button id="discard-pile-btn" class="pile-card-btn pile-disc" title="view discard pile">
-            <img src="images/card_blank.png" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
             <span id="discard-count" class="pile-card-count">0</span>
             <span class="pile-card-label">DISC</span>
           </button>
 
           <button id="deck-btn" class="pile-card-btn pile-deck" title="view full deck">
-            <img src="images/card_blank.png" class="pile-card-bg" alt="" onerror="this.style.display='none'" />
             <span id="deck-count" class="pile-card-count">0</span>
             <span class="pile-card-label">DECK</span>
           </button>
