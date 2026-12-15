@@ -88,6 +88,13 @@ const pendingImageFails = new Map();
 const bgFailedImages = new Set();
 const bgPreloadQueue = [];
 
+function getAltCasePath(imgPath) {
+  if (!imgPath) return null;
+  if (imgPath.endsWith(".png")) return imgPath.slice(0, -4) + ".PNG";
+  if (imgPath.endsWith(".PNG")) return imgPath.slice(0, -4) + ".png";
+  return null;
+}
+
 function loadArt(imgPath, onReady, isBg = false, onFail = null) {
   if (!imgPath) {
     if (onFail) onFail();
@@ -113,8 +120,12 @@ function loadArt(imgPath, onReady, isBg = false, onFail = null) {
   pendingImageCallbacks.set(imgPath, onReady ? [onReady] : []);
   if (onFail) pendingImageFails.set(imgPath, [onFail]);
 
-  let attempt = 0;
-  const maxRetries = isBg ? 0 : 2;
+  const candidates = [imgPath];
+  const altPath = getAltCasePath(imgPath);
+  if (altPath) candidates.push(altPath);
+
+  let candIdx = 0;
+  let retryRound = 0;
   const countedAsBg = isBg;
   if (countedAsBg) activeBgLoads += 1;
   else activeVisibleLoads += 1;
@@ -148,20 +159,25 @@ function loadArt(imgPath, onReady, isBg = false, onFail = null) {
 
   const startAttempt = () => {
     let settled = false;
+    const baseUrl = candidates[candIdx];
+    const reqUrl = retryRound > 0 ? `${baseUrl}?r=${retryRound}` : baseUrl;
     const loader = new Image();
     activeLoaders.set(imgPath, loader);
     loader.decoding = "async";
     if (!countedAsBg) loader.fetchPriority = "high";
 
-    const reqUrl = attempt > 0 ? `${imgPath}?r=${attempt}` : imgPath;
-
     const handleError = () => {
       clearTimeout(timer);
+      if (candIdx + 1 < candidates.length) {
+        candIdx += 1;
+        startAttempt();
+        return;
+      }
       const hasVisibleWaiters = (pendingImageCallbacks.get(imgPath) || []).length > 0;
-      const retriesAllowed = hasVisibleWaiters ? 2 : maxRetries;
-      if (attempt < retriesAllowed) {
-        attempt += 1;
-        setTimeout(startAttempt, attempt * 600);
+      if (hasVisibleWaiters && retryRound < 1) {
+        retryRound += 1;
+        candIdx = 0;
+        setTimeout(startAttempt, 600);
       } else {
         finishFail();
       }
