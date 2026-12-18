@@ -1,5 +1,5 @@
-bucket/
-.vscode/
+script.py
+webp.py
 debug.py
 debug.json
 log.txt

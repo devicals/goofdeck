@@ -28,6 +28,9 @@ const net = {
   clients: [],
   lobbyPlayers: [],
   reconnectSlots: {},
+  resumeSave: null,
+  resumeSlotId: null,
+  resumeRoster: null,
   inLobby: false,
   statusMsg: "",
   hoverStates: {},
@@ -107,6 +110,12 @@ function emitHover(hoverData) {
     renderRemoteHovers();
   } else if (net.mode === "client") {
     wsSend({ type: "hover", hover: hoverData || null });
+  }
+}
+
+function sendHoverReact(payload) {
+  if (net.mode === "client") {
+    wsSend({ type: "hoverReact", ...payload });
   }
 }
 
@@ -253,22 +262,31 @@ function renderRemoteHovers() {
 function getSnapshot() {
   return {
     players: state.players,
+    fakePlayers: state.fakePlayers || [],
+    waveMemory: state.waveMemory || null,
+    runMemory: state.runMemory || null,
+    reputation: state.reputation || null,
+    chatLog: state.chatLog || [],
     activePlayerIdx: state.activePlayerIdx,
     wave: state.wave,
     fightsWon: state.fightsWon,
     nodeType: state.nodeType,
+    endlessMode: Boolean(state.endlessMode),
     stageMap: state.stageMap,
     enemies: state.enemies,
     battleLog: state.battleLog,
     pendingClassPick: state.pendingClassPick,
     pendingTape: state.pendingTape,
     pendingAllyPick: state.pendingAllyPick,
+    pendingSupportPick: state.pendingSupportPick || null,
+    pendingSurrender: state.pendingSurrender || null,
     pendingRelicPick: state.pendingRelicPick,
     pendingReward: state.pendingReward,
     pendingPath: state.pendingPath,
     pendingShop: state.pendingShop,
     pendingCampfire: state.pendingCampfire,
     pendingEvent: state.pendingEvent,
+    pendingVictory: state.pendingVictory || null,
     lastRelicsGained: state.lastRelicsGained,
     gameOver: state.gameOver,
     busy: state.busy
@@ -283,23 +301,34 @@ function syncOnline() {
 
 function applySnapshot(snap) {
   const wasPath = Boolean(state.pendingPath);
+  state.onTitleScreen = false;
+  if (typeof hideTitleScreen === "function") hideTitleScreen();
   state.players = snap.players;
+  state.fakePlayers = snap.fakePlayers || [];
+  state.waveMemory = snap.waveMemory || createWaveMemory();
+  state.runMemory = snap.runMemory || createRunMemory();
+  state.reputation = snap.reputation || createReputation();
+  state.chatLog = snap.chatLog || [];
   state.activePlayerIdx = snap.activePlayerIdx;
   state.wave = snap.wave;
   state.fightsWon = snap.fightsWon || 0;
   state.nodeType = snap.nodeType || "fight";
+  state.endlessMode = Boolean(snap.endlessMode);
   state.stageMap = snap.stageMap || null;
   state.enemies = snap.enemies;
   state.battleLog = snap.battleLog;
   state.pendingClassPick = snap.pendingClassPick || null;
   state.pendingTape = snap.pendingTape;
   state.pendingAllyPick = snap.pendingAllyPick;
+  state.pendingSupportPick = snap.pendingSupportPick || null;
+  state.pendingSurrender = snap.pendingSurrender || null;
   state.pendingRelicPick = snap.pendingRelicPick || null;
   state.pendingReward = snap.pendingReward;
   state.pendingPath = snap.pendingPath;
   state.pendingShop = snap.pendingShop;
   state.pendingCampfire = snap.pendingCampfire;
   state.pendingEvent = snap.pendingEvent;
+  state.pendingVictory = snap.pendingVictory || null;
   state.lastRelicsGained = snap.lastRelicsGained || [];
   state.gameOver = snap.gameOver;
   state.busy = snap.busy;
@@ -313,6 +342,8 @@ function applySnapshot(snap) {
   }
 
   els.battleLog.textContent = state.battleLog;
+  if (typeof ensureAmbientDialogTimer === "function") ensureAmbientDialogTimer();
+  if (typeof renderHistoryLog === "function") renderHistoryLog();
   render();
   syncModalsFromState();
   renderRemoteHovers();
@@ -332,8 +363,23 @@ function syncModalsFromState() {
     return;
   }
 
+  if (state.pendingVictory) {
+    showVictoryModal();
+    return;
+  }
+
   if (state.pendingClassPick) {
     showClassPickModal();
+    return;
+  }
+
+  if (state.pendingSurrender) {
+    showSurrenderModal();
+    return;
+  }
+
+  if (state.pendingSupportPick) {
+    showSupportPickModal();
     return;
   }
 
@@ -441,6 +487,9 @@ function destroyNet(keepStatusMsg = false) {
   net.clients = [];
   net.lobbyPlayers = [];
   net.reconnectSlots = {};
+  net.resumeSave = null;
+  net.resumeSlotId = null;
+  net.resumeRoster = null;
   net.inLobby = false;
   net.statusMsg = prevStatus;
   net.hoverStates = {};
@@ -486,6 +535,33 @@ function pruneExpiredReconnectSlots() {
   });
 }
 
+function buildLobbyPayload() {
+  if (net.resumeSave && net.resumeRoster) {
+    return {
+      type: "lobby",
+      roomCode: net.roomCode,
+      isResume: true,
+      wave: net.resumeSave.wave || 1,
+      roster: net.resumeRoster.map((r) => ({
+        playerIdx: r.playerIdx,
+        name: r.name,
+        isHost: r.isHost,
+        present: r.present,
+        kicked: r.kicked
+      })),
+      players: net.resumeRoster
+        .filter((r) => r.present && !r.kicked)
+        .map((r) => ({ name: r.name, isHost: r.isHost }))
+    };
+  }
+  return {
+    type: "lobby",
+    roomCode: net.roomCode,
+    isResume: false,
+    players: net.lobbyPlayers
+  };
+}
+
 function handleHostClientDisconnect(clientId) {
   const idx = net.clients.findIndex((c) => c.clientId === clientId);
   if (idx === -1) return;
@@ -495,6 +571,17 @@ function handleHostClientDisconnect(clientId) {
   broadcastToClients({ type: "hover", playerIdx: dropped.playerIdx, hover: null });
 
   if (net.inLobby) {
+    if (net.resumeSave && net.resumeRoster) {
+      const slot = net.resumeRoster.find((r) => r.playerIdx === dropped.playerIdx);
+      if (slot) {
+        slot.present = false;
+        slot.clientId = null;
+      }
+      broadcastToClients(buildLobbyPayload());
+      showOnlineModal();
+      return;
+    }
+
     net.lobbyPlayers = net.lobbyPlayers.filter((lp) => lp.clientId !== clientId);
     net.clients.forEach((c, i) => {
       c.playerIdx = i + 1;
@@ -506,11 +593,7 @@ function handleHostClientDisconnect(clientId) {
         expiresAt: Date.now() + RECONNECT_MS
       };
     }
-    broadcastToClients({
-      type: "lobby",
-      roomCode: net.roomCode,
-      players: net.lobbyPlayers
-    });
+    broadcastToClients(buildLobbyPayload());
     showOnlineModal();
     return;
   }
@@ -535,8 +618,16 @@ function handleHostClientDisconnect(clientId) {
 
   log(`${p.name} left the room (can reconnect for 5m)`);
 
+  unblockDisconnectedPlayer(dropped.playerIdx);
+}
+
+function unblockDisconnectedPlayer(playerIdx) {
   if (state.pendingClassPick) {
     checkClassPickComplete();
+    return;
+  }
+  if (state.pendingSurrender) {
+    checkSurrenderComplete();
     return;
   }
   if (state.pendingPath) {
@@ -562,25 +653,29 @@ function handleHostClientDisconnect(clientId) {
     return;
   }
 
-  if (state.pendingTape && state.pendingTape.playerIdx === dropped.playerIdx) {
+  if (state.pendingSupportPick && state.pendingSupportPick.playerIdx === playerIdx) {
+    state.pendingSupportPick = null;
+  }
+
+  if (state.pendingTape && state.pendingTape.playerIdx === playerIdx) {
     state.pendingTape = null;
   }
 
-  if (state.pendingAllyPick && state.pendingAllyPick.playerIdx === dropped.playerIdx) {
+  if (state.pendingAllyPick && state.pendingAllyPick.playerIdx === playerIdx) {
     state.pendingAllyPick = null;
   }
 
-  if (state.pendingRelicPick && state.pendingRelicPick.playerIdx === dropped.playerIdx) {
-    startRelicQueue(dropped.playerIdx + 1, state.pendingRelicPick.isBoss);
+  if (state.pendingRelicPick && state.pendingRelicPick.playerIdx === playerIdx) {
+    startRelicQueue(playerIdx + 1, state.pendingRelicPick.isBoss);
     return;
   }
 
-  if (state.pendingReward && state.pendingReward.playerIdx === dropped.playerIdx) {
+  if (state.pendingReward && state.pendingReward.playerIdx === playerIdx) {
     advanceRewardTurn();
     return;
   }
 
-  if (state.activePlayerIdx === dropped.playerIdx) {
+  if (state.activePlayerIdx === playerIdx) {
     advanceTurn();
     return;
   }
@@ -589,14 +684,25 @@ function handleHostClientDisconnect(clientId) {
   render();
 }
 
-function hostOnlineRoom(playerName) {
+function hostOnlineRoom(playerName, resumePayload = null, resumeSlotId = null) {
   if (!RELAY_URL || RELAY_URL.includes("YOUR-SUBDOMAIN")) {
     net.statusMsg = "set RELAY_URL in net.js to your Cloudflare Worker URL first";
     showOnlineModal();
     return;
   }
 
-  const cleanHost = (playerName || "").trim().slice(0, 14);
+  let cleanHost = (playerName || "").trim().slice(0, 14);
+  if (resumePayload && resumePayload.snapshot && resumePayload.snapshot.players[0]) {
+    const savedHostName = resumePayload.snapshot.players[0].name;
+    const forced = typeof getForcedUsername === "function" ? getForcedUsername() : null;
+    if (forced && forced.toLowerCase() !== savedHostName.toLowerCase()) {
+      net.statusMsg = `this saved co-op run belongs to host "${savedHostName}" (logged in as "${forced}")`;
+      showOnlineModal();
+      return;
+    }
+    cleanHost = savedHostName;
+  }
+
   if (!cleanHost) {
     net.statusMsg = "enter a name first";
     showOnlineModal();
@@ -610,7 +716,27 @@ function hostOnlineRoom(playerName) {
   net.myPlayerIdx = 0;
   net.inLobby = true;
   net.statusMsg = "opening room...";
-  net.lobbyPlayers = [{ name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN }];
+
+  if (resumePayload && resumePayload.snapshot && Array.isArray(resumePayload.snapshot.players)) {
+    net.resumeSave = JSON.parse(JSON.stringify(resumePayload));
+    net.resumeSlotId = resumeSlotId || null;
+    net.resumeRoster = net.resumeSave.snapshot.players.map((pl, idx) => ({
+      playerIdx: idx,
+      name: pl.name,
+      isHost: idx === 0,
+      present: idx === 0,
+      kicked: idx !== 0 && Boolean(pl.disconnected),
+      clientId: idx === 0 ? "host" : null,
+      token: idx === 0 ? MY_CLIENT_TOKEN : null
+    }));
+    net.lobbyPlayers = [{ name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN }];
+  } else {
+    net.resumeSave = null;
+    net.resumeSlotId = null;
+    net.resumeRoster = null;
+    net.lobbyPlayers = [{ name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN }];
+  }
+
   showOnlineModal();
 
   const wsUrl = `${getRelayWsBase()}/room/${net.roomCode}?role=host`;
@@ -665,13 +791,14 @@ function hostOnlineRoom(playerName) {
           sendToClient(oldCid, { type: "replaced", _close: true });
 
           if (net.inLobby) {
-            const lp = net.lobbyPlayers.find((item) => item.clientId === oldCid);
-            if (lp) lp.clientId = cid;
-            broadcastToClients({
-              type: "lobby",
-              roomCode: net.roomCode,
-              players: net.lobbyPlayers
-            });
+            if (net.resumeSave && net.resumeRoster) {
+              const rSlot = net.resumeRoster.find((r) => r.playerIdx === activeDup.playerIdx);
+              if (rSlot) rSlot.clientId = cid;
+            } else {
+              const lp = net.lobbyPlayers.find((item) => item.clientId === oldCid);
+              if (lp) lp.clientId = cid;
+            }
+            broadcastToClients(buildLobbyPayload());
             showOnlineModal();
           } else {
             sendToClient(cid, {
@@ -682,6 +809,59 @@ function hostOnlineRoom(playerName) {
           }
           return;
         }
+      }
+
+      if (net.inLobby && net.resumeSave && net.resumeRoster) {
+        const matchSlot = net.resumeRoster.find(
+          (r) => r.name.toLowerCase() === cleanName.toLowerCase()
+        );
+        if (!matchSlot) {
+          sendToClient(cid, {
+            type: "joinError",
+            msg: "cannot join: this saved run has already started (no new players allowed)",
+            _close: true
+          });
+          return;
+        }
+        if (matchSlot.isHost) {
+          sendToClient(cid, {
+            type: "joinError",
+            msg: `name "${matchSlot.name}" belongs to the host!`,
+            _close: true
+          });
+          return;
+        }
+        if (matchSlot.kicked) {
+          sendToClient(cid, {
+            type: "joinError",
+            msg: "you were kicked from this saved run by the host",
+            _close: true
+          });
+          return;
+        }
+        if (matchSlot.present) {
+          sendToClient(cid, {
+            type: "joinError",
+            msg: `player "${matchSlot.name}" is already in this lobby!`,
+            _close: true
+          });
+          return;
+        }
+
+        matchSlot.present = true;
+        matchSlot.clientId = cid;
+        matchSlot.token = tok;
+        net.clients.push({
+          clientId: cid,
+          playerIdx: matchSlot.playerIdx,
+          name: matchSlot.name,
+          token: tok,
+          lastSeen: Date.now()
+        });
+        broadcastToClients(buildLobbyPayload());
+        playSfx("heal", false);
+        showOnlineModal();
+        return;
       }
 
       const savedSlot = tok ? net.reconnectSlots[tok] : null;
@@ -736,7 +916,7 @@ function hostOnlineRoom(playerName) {
       }
 
       if (!net.inLobby || net.lobbyPlayers.length >= MAX_ROOM_PLAYERS) {
-        sendToClient(cid, { type: "joinError", msg: "room is full or already started", _close: true });
+        sendToClient(cid, { type: "joinError", msg: "room is full or already started (no new players allowed)", _close: true });
         return;
       }
 
@@ -757,11 +937,7 @@ function hostOnlineRoom(playerName) {
         lastSeen: Date.now()
       });
       net.lobbyPlayers.push({ name: cleanName, isHost: false, clientId: cid, token: tok });
-      broadcastToClients({
-        type: "lobby",
-        roomCode: net.roomCode,
-        players: net.lobbyPlayers
-      });
+      broadcastToClients(buildLobbyPayload());
       playSfx("heal", false);
       showOnlineModal();
       return;
@@ -780,6 +956,14 @@ function hostOnlineRoom(playerName) {
         hover: data.hover || null
       });
       renderRemoteHovers();
+      return;
+    }
+
+    if (data.type === "hoverReact") {
+      if (!existingClient) return;
+      if (typeof handleRemoteHoverReact === "function") {
+        handleRemoteHoverReact(existingClient.playerIdx, data);
+      }
       return;
     }
 
@@ -822,6 +1006,59 @@ function hostOnlineRoom(playerName) {
       showOnlineModal();
     }
   };
+}
+
+function hostResumeSaveRoom(payload, slotId = null) {
+  if (!payload || !payload.snapshot || !Array.isArray(payload.snapshot.players)) return;
+  const hostName = payload.snapshot.players[0] ? payload.snapshot.players[0].name : net.myName;
+  hostOnlineRoom(hostName, payload, slotId);
+}
+
+function kickResumePlayer(playerIdx) {
+  if (net.mode !== "host" || !net.resumeRoster) return;
+  const slot = net.resumeRoster.find((r) => r.playerIdx === playerIdx);
+  if (!slot || slot.isHost) return;
+  slot.kicked = true;
+  slot.present = false;
+  if (slot.clientId) {
+    const cid = slot.clientId;
+    slot.clientId = null;
+    net.clients = net.clients.filter((c) => c.clientId !== cid);
+    sendToClient(cid, { type: "joinError", msg: "you were kicked from this saved run by the host", _close: true });
+  }
+  playSfx("yeet", false);
+  broadcastToClients(buildLobbyPayload());
+  showOnlineModal();
+}
+
+function unkickResumePlayer(playerIdx) {
+  if (net.mode !== "host" || !net.resumeRoster) return;
+  const slot = net.resumeRoster.find((r) => r.playerIdx === playerIdx);
+  if (!slot || slot.isHost) return;
+  slot.kicked = false;
+  playSfx("card", false);
+  broadcastToClients(buildLobbyPayload());
+  showOnlineModal();
+}
+
+function kickActivePlayer(playerIdx) {
+  if (net.mode !== "host" || net.inLobby || playerIdx === 0) return;
+  const p = state.players[playerIdx];
+  if (!p || p.disconnected) return;
+  const client = net.clients.find((c) => c.playerIdx === playerIdx);
+  if (client) {
+    net.clients = net.clients.filter((c) => c.playerIdx !== playerIdx);
+    delete net.hoverStates[playerIdx];
+    broadcastToClients({ type: "hover", playerIdx, hover: null });
+    sendToClient(client.clientId, { type: "joinError", msg: "you were kicked by the host", _close: true });
+  }
+  p.disconnected = true;
+  state.enemies.forEach((e) => {
+    if (e.hp > 0) rollEnemyMoves(e);
+  });
+  log(`${p.name} was kicked by the host`);
+  unblockDisconnectedPlayer(playerIdx);
+  if (state.modalMode === "viewer") showOnlineModal();
 }
 
 function joinOnlineRoom(playerName, rawCode, isReconnect = false) {
@@ -906,7 +1143,9 @@ function joinOnlineRoom(playerName, rawCode, isReconnect = false) {
 
     if (data.type === "lobby") {
       net.roomCode = data.roomCode;
-      net.lobbyPlayers = data.players;
+      net.lobbyPlayers = data.players || [];
+      net.resumeRoster = data.isResume ? (data.roster || []) : null;
+      net.resumeSave = data.isResume ? { wave: data.wave || 1 } : null;
       net.statusMsg = "";
       saveReconnectInfo(net.roomCode, net.myName);
       showOnlineModal();
@@ -916,6 +1155,8 @@ function joinOnlineRoom(playerName, rawCode, isReconnect = false) {
     if (data.type === "start") {
       net.myPlayerIdx = data.playerIdx;
       net.inLobby = false;
+      net.resumeSave = null;
+      net.resumeRoster = null;
       net.hoverStates = {};
       saveReconnectInfo(net.roomCode, net.myName);
       closeModal();
@@ -936,6 +1177,13 @@ function joinOnlineRoom(playerName, rawCode, isReconnect = false) {
         delete net.hoverStates[data.playerIdx];
       }
       renderRemoteHovers();
+      return;
+    }
+
+    if (data.type === "enemyDialogs") {
+      if (typeof applyRemoteEnemyDialogs === "function") {
+        applyRemoteEnemyDialogs(data);
+      }
       return;
     }
 
@@ -999,6 +1247,25 @@ function sendClientAction(payload) {
 function handleOnlineClientAction(playerIdx, data) {
   if (data.action === "pickClass") {
     applyClassChoice(playerIdx, data.classId);
+    return;
+  }
+
+  if (data.action === "voteSurrender") {
+    applySurrenderVote(playerIdx, data.vote);
+    return;
+  }
+
+  if (data.action === "pickSupportTarget") {
+    if (state.pendingSupportPick && state.pendingSupportPick.playerIdx === playerIdx) {
+      applySupportTarget(playerIdx, data.side, data.targetIdx);
+    }
+    return;
+  }
+
+  if (data.action === "cancelSupportPick") {
+    if (state.pendingSupportPick && state.pendingSupportPick.playerIdx === playerIdx) {
+      cancelSupportPick(playerIdx);
+    }
     return;
   }
 
@@ -1083,6 +1350,11 @@ function handleOnlineClientAction(playerIdx, data) {
     return;
   }
 
+  if (data.action === "eventContinue") {
+    applyEventContinue(playerIdx);
+    return;
+  }
+
   if (state.busy || state.activePlayerIdx !== playerIdx) return;
 
   if (typeof data.targetEnemyIdx === "number") {
@@ -1103,6 +1375,8 @@ function startOnlineRunFromHost() {
   net.inLobby = false;
   net.hoverStates = {};
   net.reconnectSlots = {};
+  net.resumeSave = null;
+  net.resumeRoster = null;
   const names = net.lobbyPlayers.map((lp) => lp.name);
   startRunWithNames(names);
 
@@ -1116,11 +1390,68 @@ function startOnlineRunFromHost() {
   });
 }
 
+function startResumedRunFromHost() {
+  if (net.mode !== "host" || !net.resumeSave || !net.resumeRoster) return;
+  const allReady = net.resumeRoster.every((r) => r.kicked || r.present);
+  if (!allReady) return;
+
+  const payload = net.resumeSave;
+  const roster = net.resumeRoster;
+  const slotId = net.resumeSlotId;
+
+  net.inLobby = false;
+  net.hoverStates = {};
+  net.reconnectSlots = {};
+  net.resumeSave = null;
+  net.resumeRoster = null;
+  net.resumeSlotId = null;
+
+  runGen += 1;
+  if (payload.uidCounter && payload.uidCounter > uidCounter) {
+    uidCounter = payload.uidCounter;
+  }
+  if (slotId && typeof accountState !== "undefined") {
+    accountState.activeSlot = slotId;
+  }
+
+  const snap = JSON.parse(JSON.stringify(payload.snapshot));
+  snap.busy = false;
+  snap.gameOver = null;
+  roster.forEach((r) => {
+    if (snap.players[r.playerIdx]) {
+      snap.players[r.playerIdx].disconnected = Boolean(r.kicked);
+    }
+  });
+
+  closeModal();
+  applySnapshot(snap);
+
+  const kickedIdxs = roster.filter((r) => r.kicked).map((r) => r.playerIdx);
+  kickedIdxs.forEach((idx) => unblockDisconnectedPlayer(idx));
+
+  state.enemies.forEach((e) => {
+    if (e.hp > 0) rollEnemyMoves(e);
+  });
+
+  log(`resumed co-op save (wave ${state.wave})!`);
+  const finalSnap = getSnapshot();
+  net.clients.forEach((c) => {
+    sendToClient(c.clientId, {
+      type: "start",
+      playerIdx: c.playerIdx,
+      snapshot: finalSnap
+    });
+  });
+  if (typeof autoSaveRun === "function") autoSaveRun(true);
+}
+
 function returnToLobby() {
   if (net.mode !== "host") return;
   emitHover(null);
   net.hoverStates = {};
   net.reconnectSlots = {};
+  net.resumeSave = null;
+  net.resumeRoster = null;
   state.busy = true;
   state.pendingClassPick = null;
   state.pendingTape = null;
@@ -1144,11 +1475,7 @@ function returnToLobby() {
     { name: net.myName, isHost: true, clientId: "host", token: MY_CLIENT_TOKEN },
     ...net.clients.map((c) => ({ name: c.name, isHost: false, clientId: c.clientId, token: c.token }))
   ];
-  broadcastToClients({
-    type: "lobby",
-    roomCode: net.roomCode,
-    players: net.lobbyPlayers
-  });
+  broadcastToClients(buildLobbyPayload());
   showOnlineModal();
 }
 
@@ -1194,15 +1521,24 @@ function showOnlineModal() {
 
     els.modalTitle.textContent = `online room: ${net.roomCode}`;
     els.modalSubtitle.textContent =
-      net.mode === "host" ? "you are hosting this game" : "connected to host";
+      net.mode === "host" ? "you are hosting this game (no new players can join)" : "connected to host";
 
     const list = document.createElement("div");
     list.className = "lobby-list";
     state.players.forEach((p, idx) => {
       const pill = document.createElement("div");
       pill.className = "lobby-player-pill";
-      const dcTag = p.disconnected ? " (dc)" : "";
+      const dcTag = p.disconnected ? " (dc/kicked)" : "";
       pill.textContent = `${p.name}${idx === net.myPlayerIdx ? " (you)" : ""}${dcTag}`;
+      if (net.mode === "host" && idx > 0 && !p.disconnected) {
+        const kBtn = document.createElement("button");
+        kBtn.className = "dev-mini-btn dev-btn-red";
+        kBtn.style.marginLeft = "6px";
+        kBtn.style.height = "22px";
+        kBtn.textContent = "Kick";
+        kBtn.onclick = () => kickActivePlayer(idx);
+        pill.appendChild(kBtn);
+      }
       list.appendChild(pill);
     });
     els.modalCustom.appendChild(list);
@@ -1233,6 +1569,91 @@ function showOnlineModal() {
     closeBtn.textContent = "close";
     closeBtn.onclick = closeModal;
     els.modalActions.appendChild(closeBtn);
+
+    els.modalOverlay.classList.remove("hidden");
+    return;
+  }
+
+  if (net.inLobby && net.mode === "host" && net.resumeSave && net.resumeRoster) {
+    els.modalTitle.textContent = `resuming saved co-op (wave ${net.resumeSave.wave || 1})`;
+    els.modalSubtitle.textContent = "all non-kicked saved players with exact names must join (no new players allowed):";
+
+    const codeBox = document.createElement("div");
+    codeBox.className = "lobby-code-box";
+    codeBox.textContent = net.roomCode;
+    els.modalCustom.appendChild(codeBox);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "modal-btn";
+    copyBtn.textContent = "copy join code";
+    copyBtn.onclick = () => {
+      navigator.clipboard?.writeText(net.roomCode);
+      copyBtn.textContent = "copied!";
+      setTimeout(() => { copyBtn.textContent = "copy join code"; }, 1200);
+    };
+    els.modalCustom.appendChild(copyBtn);
+
+    const rosterDiv = document.createElement("div");
+    rosterDiv.className = "resume-roster";
+    const missingNames = [];
+
+    net.resumeRoster.forEach((r) => {
+      const row = document.createElement("div");
+      row.className = `resume-row ${r.kicked ? "is-kicked" : r.present ? "is-present" : "is-waiting"}`;
+
+      const info = document.createElement("div");
+      info.className = "resume-row-info";
+      const badge = document.createElement("span");
+      badge.className = "resume-state-badge";
+      badge.textContent = r.isHost ? "HOST" : r.kicked ? "KICKED" : r.present ? "READY" : "WAITING...";
+      const nm = document.createElement("span");
+      nm.textContent = r.name;
+      info.appendChild(badge);
+      info.appendChild(nm);
+      row.appendChild(info);
+
+      if (!r.isHost) {
+        if (!r.kicked && !r.present) missingNames.push(r.name);
+        const btn = document.createElement("button");
+        btn.className = `dev-mini-btn ${r.kicked ? "dev-btn-blue" : "dev-btn-red"}`;
+        btn.textContent = r.kicked ? "Allow Back" : "Kick";
+        btn.onclick = () => {
+          if (r.kicked) unkickResumePlayer(r.playerIdx);
+          else kickResumePlayer(r.playerIdx);
+        };
+        row.appendChild(btn);
+      }
+      rosterDiv.appendChild(row);
+    });
+    els.modalCustom.appendChild(rosterDiv);
+
+    if (net.statusMsg) {
+      const st = document.createElement("div");
+      st.className = "lobby-status";
+      st.textContent = net.statusMsg;
+      els.modalCustom.appendChild(st);
+    }
+
+    const startBtn = document.createElement("button");
+    startBtn.className = "modal-btn modal-btn-green";
+    startBtn.disabled = missingNames.length > 0;
+    startBtn.textContent =
+      missingNames.length > 0
+        ? `waiting for: ${missingNames.join(", ")}`
+        : `resume saved run (wave ${net.resumeSave.wave || 1})`;
+    startBtn.onclick = startResumedRunFromHost;
+    els.modalActions.appendChild(startBtn);
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.className = "modal-btn modal-btn-red";
+    cancelBtn.textContent = "close room";
+    cancelBtn.onclick = () => {
+      destroyNet();
+      closeModal();
+      if (state.onTitleScreen && typeof showTitleScreen === "function") showTitleScreen();
+      else render();
+    };
+    els.modalActions.appendChild(cancelBtn);
 
     els.modalOverlay.classList.remove("hidden");
     return;
@@ -1300,17 +1721,31 @@ function showOnlineModal() {
 
   if (net.inLobby && net.mode === "client") {
     els.modalTitle.textContent = `room ${net.roomCode}`;
-    els.modalSubtitle.textContent = "waiting for host to start the game...";
+    els.modalSubtitle.textContent = net.resumeSave
+      ? `resuming saved co-op (wave ${net.resumeSave.wave || 1}) - waiting for host...`
+      : "waiting for host to start the game...";
 
-    const list = document.createElement("div");
-    list.className = "lobby-list";
-    net.lobbyPlayers.forEach((lp) => {
-      const pill = document.createElement("div");
-      pill.className = "lobby-player-pill";
-      pill.textContent = `${lp.name}${lp.isHost ? " (host)" : ""}`;
-      list.appendChild(pill);
-    });
-    els.modalCustom.appendChild(list);
+    if (net.resumeRoster && net.resumeRoster.length > 0) {
+      const rosterDiv = document.createElement("div");
+      rosterDiv.className = "resume-roster";
+      net.resumeRoster.forEach((r) => {
+        const row = document.createElement("div");
+        row.className = `resume-row ${r.kicked ? "is-kicked" : r.present ? "is-present" : "is-waiting"}`;
+        row.innerHTML = `<div class="resume-row-info"><span class="resume-state-badge">${r.isHost ? "HOST" : r.kicked ? "KICKED" : r.present ? "READY" : "WAITING..."}</span><span>${r.name}</span></div>`;
+        rosterDiv.appendChild(row);
+      });
+      els.modalCustom.appendChild(rosterDiv);
+    } else {
+      const list = document.createElement("div");
+      list.className = "lobby-list";
+      net.lobbyPlayers.forEach((lp) => {
+        const pill = document.createElement("div");
+        pill.className = "lobby-player-pill";
+        pill.textContent = `${lp.name}${lp.isHost ? " (host)" : ""}`;
+        list.appendChild(pill);
+      });
+      els.modalCustom.appendChild(list);
+    }
 
     if (net.statusMsg) {
       const st = document.createElement("div");
@@ -1394,9 +1829,33 @@ function showOnlineModal() {
 
   const hostBtn = document.createElement("button");
   hostBtn.className = "modal-btn modal-btn-green";
-  hostBtn.textContent = "host room (get join code)";
+  hostBtn.textContent = "host new room (get join code)";
   hostBtn.onclick = () => hostOnlineRoom(forcedName || nameInput.value);
   els.modalCustom.appendChild(hostBtn);
+
+  if (typeof getLocalSlotsStore === "function" && typeof SLOT_IDS !== "undefined") {
+    const store = getLocalSlotsStore();
+    const coopSaves = SLOT_IDS.map((sid) => ({ sid, data: store.slots[sid] })).filter(
+      (x) => x.data && x.data.snapshot && (x.data.isMultiplayer || x.data.isOnline || x.data.snapshot.players.length > 1)
+    );
+    if (coopSaves.length > 0) {
+      const rBox = document.createElement("div");
+      rBox.className = "resume-saves-box";
+      const rTitle = document.createElement("div");
+      rTitle.className = "resume-saves-title";
+      rTitle.textContent = "resume saved co-op run (host)";
+      rBox.appendChild(rTitle);
+      coopSaves.forEach(({ sid, data }) => {
+        const names = data.snapshot.players.map((pl) => pl.name).join(", ");
+        const b = document.createElement("button");
+        b.className = "modal-btn modal-btn-blue";
+        b.textContent = `Slot ${sid} • Wave ${data.wave || 1} • [${names}]`;
+        b.onclick = () => hostResumeSaveRoom(data, sid);
+        rBox.appendChild(b);
+      });
+      els.modalCustom.appendChild(rBox);
+    }
+  }
 
   const joinRow = document.createElement("div");
   joinRow.className = "lobby-row";

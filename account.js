@@ -237,9 +237,14 @@ function writeLocalSlotsStore(store) {
 
 function buildSavePayload() {
   const p0 = state.players && state.players[0] ? state.players[0] : null;
+  const isOnline = net.mode !== "solo";
+  const isMulti = Boolean(state.players && state.players.length > 1);
   return {
-    version: 2,
+    version: 3,
     savedAt: Date.now(),
+    isOnline,
+    isMultiplayer: isMulti,
+    playerNames: (state.players || []).map((pl) => pl.name),
     wave: state.wave,
     classId: p0 ? p0.classId || "goofball" : "goofball",
     hp: p0 ? p0.hp : 0,
@@ -291,7 +296,8 @@ async function syncCloudSlots(storeOverride = null) {
 }
 
 function autoSaveRun(alsoCloud = true) {
-  if (net.mode !== "solo") return;
+  if (net.mode === "client") return;
+  if (net.mode === "host" && net.inLobby) return;
   if (state.gameOver || state.pendingClassPick || !state.players || state.players.length === 0) return;
   const payload = buildSavePayload();
   const store = saveSlotLocal(accountState.activeSlot, payload);
@@ -302,6 +308,13 @@ function autoSaveRun(alsoCloud = true) {
 
 function restoreRunFromPayload(payload, persistSlotId = null) {
   if (!isValidSavePayload(payload)) return false;
+  if (payload.snapshot.players.length > 1 || payload.isMultiplayer) {
+    if (typeof hostResumeSaveRoom === "function") {
+      hostResumeSaveRoom(payload, persistSlotId || accountState.activeSlot);
+      return true;
+    }
+    return false;
+  }
   runGen += 1;
   if (payload.uidCounter && payload.uidCounter > uidCounter) {
     uidCounter = payload.uidCounter;
@@ -329,7 +342,7 @@ function exportSaveFile(slotId = null) {
   const sid = slotId && SLOT_IDS.includes(String(slotId)) ? String(slotId) : accountState.activeSlot;
   const store = getLocalSlotsStore();
   let payload = store.slots[sid];
-  if (!payload && sid === accountState.activeSlot && net.mode === "solo" && !state.pendingClassPick && !state.gameOver) {
+  if (!payload && sid === accountState.activeSlot && net.mode !== "client" && !state.pendingClassPick && !state.gameOver) {
     payload = buildSavePayload();
   }
   if (!payload) {
@@ -357,6 +370,24 @@ function importSaveFile(file, slotId = null) {
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result || ""));
+      if (!isValidSavePayload(parsed)) {
+        accountState.statusMsg = "invalid save file format";
+        showSettingsModal("saves");
+        return;
+      }
+      if (net.mode === "client") {
+        accountState.statusMsg = "only the host can import saves in an online room";
+        showSettingsModal("saves");
+        return;
+      }
+      if (parsed.snapshot.players.length > 1 || parsed.isMultiplayer) {
+        saveSlotLocal(sid, parsed);
+        if (DevicalsClient.getIdentity().user) syncCloudSlots();
+        accountState.statusMsg = `imported co-op save into slot ${sid}! click 'Host Co-op' to resume it.`;
+        playSfx("win", false);
+        showSettingsModal("saves");
+        return;
+      }
       if (net.mode !== "solo") {
         accountState.statusMsg = "leave online room before importing a solo save";
         showSettingsModal("saves");
@@ -390,9 +421,14 @@ function fmtSaveTime(ts) {
 
 function describeSlot(payload) {
   if (!isValidSavePayload(payload)) return "empty slot";
-  const p0 = payload.snapshot.players[0];
+  const pls = payload.snapshot.players;
+  const p0 = pls[0];
   const cls = CLASS_LIBRARY[payload.classId || (p0 && p0.classId) || "goofball"];
   const clsName = cls ? cls.name : "Goofball";
+  if (pls.length > 1 || payload.isMultiplayer) {
+    const names = pls.map((pl) => `${pl.name}${pl.disconnected ? "(dc)" : ""}`).join(", ");
+    return `Wave ${payload.wave || payload.snapshot.wave || 1} • ${pls.length}P CO-OP [${names}]`;
+  }
   const hp = p0 ? `${p0.hp}/${p0.maxHp} HP` : "";
   const bux = p0 ? `${p0.bux} le coin` : "";
   return `Wave ${payload.wave || payload.snapshot.wave || 1} • ${clsName} • ${hp} • ${bux}`;
@@ -424,19 +460,15 @@ async function refreshAccountSession(autoResumeCloud = false) {
     enforceAccountName();
     updateDevButtonVisibility();
     if (user && user.settings && user.settings[CLOUD_NAMESPACE]) {
-      const { localStore } = mergeCloudIntoLocal(user.settings[CLOUD_NAMESPACE]);
-      if (autoResumeCloud && net.mode === "solo" && state.pendingClassPick) {
-        const pickSlot = localStore.slots[accountState.activeSlot]
-          ? accountState.activeSlot
-          : SLOT_IDS.find((sid) => localStore.slots[sid]);
-        if (pickSlot && localStore.slots[pickSlot]) {
-          restoreRunFromPayload(localStore.slots[pickSlot], pickSlot);
-        }
-      }
+      mergeCloudIntoLocal(user.settings[CLOUD_NAMESPACE]);
     } else {
       accountState.cloudSlots = null;
     }
-    render();
+    if (state.onTitleScreen && typeof showTitleScreen === "function") {
+      showTitleScreen();
+    } else {
+      render();
+    }
   } catch (e) {
     accountState.verified = true;
     accountState.verifiedOwner = false;
@@ -448,13 +480,14 @@ async function refreshAccountSession(autoResumeCloud = false) {
 function bootGameWithSaves() {
   const store = getLocalSlotsStore();
   accountState.activeSlot = store.activeSlot || "1";
-  const activeSave = store.slots[accountState.activeSlot];
-  if (activeSave && !activeSave.snapshot.gameOver && !activeSave.snapshot.pendingClassPick) {
-    restoreRunFromPayload(activeSave, null);
+  state.players = [createPlayer(getDefaultSoloName())];
+  state.onTitleScreen = true;
+  if (typeof showTitleScreen === "function") {
+    showTitleScreen();
   } else {
     startNewRun();
   }
-  refreshAccountSession(true);
+  refreshAccountSession(false);
 }
 
 function showSettingsModal(tab = null) {
@@ -525,7 +558,7 @@ function showSettingsModal(tab = null) {
 
     const keysBox = document.createElement("div");
     keysBox.className = "settings-info";
-    keysBox.textContent = "1-9 play card | Tab target | Space / E end turn | A / D scroll hand";
+    keysBox.textContent = "Tab target | Space / E end turn | M map | Right-click ping";
     panel.appendChild(keysBox);
 
     if (net.mode === "solo") {
@@ -543,10 +576,20 @@ function showSettingsModal(tab = null) {
       panel.appendChild(row);
     }
   } else if (accountState.settingsTab === "saves") {
+    if (net.mode === "client") {
+      const note = document.createElement("div");
+      note.className = "settings-info";
+      note.textContent = "Only the room Host can save or resume online runs.";
+      panel.appendChild(note);
+    }
+
     const store = getLocalSlotsStore();
     SLOT_IDS.forEach((sid) => {
       const saved = store.slots[sid];
       const isAct = sid === accountState.activeSlot;
+      const isCoopSave = Boolean(
+        saved && saved.snapshot && (saved.isMultiplayer || saved.isOnline || saved.snapshot.players.length > 1)
+      );
 
       const card = document.createElement("div");
       card.className = `save-slot-card${isAct ? " active" : ""}`;
@@ -554,7 +597,7 @@ function showSettingsModal(tab = null) {
       const infoCol = document.createElement("div");
       infoCol.className = "save-slot-info";
       const title = document.createElement("strong");
-      title.textContent = `Slot ${sid}${isAct ? " [ACTIVE]" : ""}`;
+      title.innerHTML = `Slot ${sid}${isAct ? " [ACTIVE]" : ""}${isCoopSave ? '<span class="save-badge-coop">CO-OP</span>' : ""}`;
       const desc = document.createElement("span");
       desc.textContent = describeSlot(saved);
       infoCol.appendChild(title);
@@ -568,10 +611,17 @@ function showSettingsModal(tab = null) {
       const btns = document.createElement("div");
       btns.className = "dev-row";
 
+      const canSaveHere =
+        net.mode !== "client" &&
+        !(net.mode === "host" && net.inLobby) &&
+        !state.onTitleScreen &&
+        !state.pendingClassPick &&
+        !state.gameOver;
+
       const saveBtn = document.createElement("button");
       saveBtn.className = "dev-mini-btn dev-btn-green";
-      saveBtn.textContent = "Save";
-      saveBtn.disabled = net.mode !== "solo" || Boolean(state.pendingClassPick) || Boolean(state.gameOver);
+      saveBtn.textContent = net.mode === "host" ? "Save Co-op" : "Save";
+      saveBtn.disabled = !canSaveHere;
       saveBtn.onclick = async () => {
         const payload = buildSavePayload();
         const st = saveSlotLocal(sid, payload);
@@ -587,16 +637,21 @@ function showSettingsModal(tab = null) {
       };
 
       const loadBtn = document.createElement("button");
-      loadBtn.className = "dev-mini-btn";
-      loadBtn.textContent = "Load";
-      loadBtn.disabled = !saved || net.mode !== "solo";
+      loadBtn.className = isCoopSave ? "dev-mini-btn dev-btn-blue" : "dev-mini-btn";
+      loadBtn.textContent = isCoopSave ? "Host Co-op" : "Load";
+      loadBtn.disabled = !saved || net.mode === "client" || (!isCoopSave && net.mode !== "solo");
       loadBtn.onclick = () => {
         if (!saved) return;
         const st = getLocalSlotsStore();
         st.activeSlot = sid;
         writeLocalSlotsStore(st);
         accountState.activeSlot = sid;
-        restoreRunFromPayload(saved, null);
+        if (isCoopSave) {
+          closeModal();
+          if (typeof hostResumeSaveRoom === "function") hostResumeSaveRoom(saved, sid);
+        } else {
+          restoreRunFromPayload(saved, null);
+        }
       };
 
       const newBtn = document.createElement("button");
@@ -631,13 +686,13 @@ function showSettingsModal(tab = null) {
       const impBtn = document.createElement("button");
       impBtn.className = "dev-mini-btn dev-btn-muted";
       impBtn.textContent = "Import";
-      impBtn.disabled = net.mode !== "solo";
+      impBtn.disabled = net.mode === "client";
       impBtn.onclick = () => fileInp.click();
 
       const delBtn = document.createElement("button");
       delBtn.className = "dev-mini-btn dev-btn-red";
       delBtn.textContent = "X";
-      delBtn.disabled = !saved;
+      delBtn.disabled = !saved || net.mode === "client";
       delBtn.onclick = () => {
         clearLocalSave(sid);
         accountState.statusMsg = `deleted slot ${sid}`;
@@ -747,7 +802,7 @@ function showSettingsModal(tab = null) {
       pushBtn.onclick = async () => {
         accountState.statusMsg = "syncing...";
         showSettingsModal("account");
-        if (net.mode === "solo" && !state.pendingClassPick && !state.gameOver) {
+        if (net.mode !== "client" && !(net.mode === "host" && net.inLobby) && !state.pendingClassPick && !state.gameOver) {
           saveSlotLocal(accountState.activeSlot, buildSavePayload());
         }
         const ok = await syncCloudSlots();
@@ -813,391 +868,581 @@ function showSettingsModal(tab = null) {
   els.modalOverlay.classList.remove("hidden");
 }
 
-function devCommit(reopen = true) {
+function isDevModalOpen() {
+  const ov = document.getElementById("dev-overlay");
+  return Boolean(ov && !ov.classList.contains("hidden"));
+}
+
+function closeDevModal() {
+  if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
+  const ov = document.getElementById("dev-overlay");
+  if (ov) ov.classList.add("hidden");
+}
+
+function showDevTip(anchorEl, title, bodyHtml) {
+  if (!els.floatingCardTip || !anchorEl) return;
+  els.floatingCardTip.innerHTML = `<strong>${title}</strong><div>${bodyHtml}</div>`;
+  els.floatingCardTip.classList.remove("hidden");
+  const rect = anchorEl.getBoundingClientRect();
+  const tipRect = els.floatingCardTip.getBoundingClientRect();
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+  let top = rect.top - tipRect.height - 10;
+  if (top < 8) {
+    top = Math.min(window.innerHeight - tipRect.height - 8, rect.bottom + 10);
+  }
+  els.floatingCardTip.style.left = `${Math.round(left)}px`;
+  els.floatingCardTip.style.top = `${Math.round(top)}px`;
+}
+
+function attachDevTip(el, title, bodyHtml) {
+  el.addEventListener("mouseenter", () => showDevTip(el, title, bodyHtml));
+  el.addEventListener("mouseleave", () => {
+    if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
+  });
+}
+
+function showDevToast(msg) {
+  const toast = document.getElementById("dev-toast");
+  if (!toast) return;
+  toast.textContent = msg;
+  toast.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toast.classList.add("hidden"), 1500);
+}
+
+function devCommit(reopen = true, toastMsg = "") {
   syncOnline();
   render();
-  if (reopen && state.modalMode === "viewer") {
+  if (reopen && isDevModalOpen()) {
     showDevModal(accountState.devTab);
   }
+  if (toastMsg) showDevToast(toastMsg);
+}
+
+function devReviveAll() {
+  state.gameOver = null;
+  state.busy = false;
+  state.players.forEach((pl) => {
+    pl.hp = pl.maxHp;
+    pl.energy = Math.max(pl.energy, getEffectiveMaxEnergy(pl));
+    pl.statuses = { stunned: 0, poisoned: 0, annoyed: 0, annoyedAtk: 0, embarrassed: 0 };
+  });
+  if (state.modalMode === "gameover") closeModal();
+  if (state.onTitleScreen && typeof hideTitleScreen === "function") hideTitleScreen();
+  playSfx("heal", false);
+  devCommit(true, "Revived party & cleared Game Over");
 }
 
 function showDevModal(tab = null) {
   if (!isErrorDev()) return;
+  if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
   if (tab) accountState.devTab = tab;
+  if (accountState.devTab === "addcards" || accountState.devTab === "piles") accountState.devTab = "cards";
   if (accountState.devPlayerIdx >= state.players.length) accountState.devPlayerIdx = 0;
-  if (!accountState.devAddDest) accountState.devAddDest = "hand";
+  if (!accountState.devPileTab) accountState.devPileTab = "hand";
   if (!accountState.devAddLv) accountState.devAddLv = 1;
-  if (!accountState.devSpawnVar) accountState.devSpawnVar = "normal";
+  if (!accountState.devAddRarity) accountState.devAddRarity = "all";
+  if (!Array.isArray(accountState.devSpawnVars)) accountState.devSpawnVars = [];
   if (!accountState.devSpawnRank) accountState.devSpawnRank = "fight";
   if (!accountState.devSpawnLv) accountState.devSpawnLv = 1;
 
-  state.modalMode = "viewer";
-  els.modalTitle.textContent = "DEV MENU";
-  els.modalSubtitle.textContent = "";
-  els.modalCustom.innerHTML = "";
-  els.modalCards.innerHTML = "";
-  els.modalActions.innerHTML = "";
+  const overlay = document.getElementById("dev-overlay");
+  const shell = document.getElementById("dev-shell");
+  if (!overlay || !shell) return;
 
-  const tabs = document.createElement("div");
-  tabs.className = "tab-bar";
+  overlay.onclick = (e) => {
+    if (e.target === overlay) closeDevModal();
+  };
+
+  shell.innerHTML = "";
+
+  const sidebar = document.createElement("aside");
+  sidebar.className = "dev-sidebar";
+
+  const brand = document.createElement("div");
+  brand.className = "dev-brand";
+  const act = typeof getActInfo === "function" ? getActInfo(state.wave) : { act: 1, name: "" };
+  brand.innerHTML = `<div class="dev-brand-title">DEV MENU</div>
+    <div class="dev-brand-sub">W${state.wave} • ACT ${act.act} • ${net.mode.toUpperCase()}</div>`;
+  sidebar.appendChild(brand);
+
+  const nav = document.createElement("div");
+  nav.className = "dev-nav";
   [
     { id: "player", label: "Player & Gun" },
-    { id: "addcards", label: "Add Cards" },
-    { id: "piles", label: "Edit Piles" },
+    { id: "cards", label: "Cards & Piles" },
     { id: "enemies", label: "Enemies" },
+    { id: "dialogue", label: "Dialogue & AI" },
     { id: "scene", label: "Scenes" }
   ].forEach((t) => {
     const b = document.createElement("button");
-    b.className = `tab-btn${accountState.devTab === t.id ? " active" : ""}`;
+    b.className = `dev-nav-btn${accountState.devTab === t.id ? " active" : ""}`;
     b.textContent = t.label;
     b.onclick = () => showDevModal(t.id);
-    tabs.appendChild(b);
+    nav.appendChild(b);
   });
-  els.modalCustom.appendChild(tabs);
+  sidebar.appendChild(nav);
 
-  const panel = document.createElement("div");
-  panel.className = "dev-panel";
+  const quick = document.createElement("div");
+  quick.className = "dev-quick-box";
+  const qTitle = document.createElement("div");
+  qTitle.className = "dev-quick-title";
+  qTitle.textContent = "QUICK ACTIONS";
+  quick.appendChild(qTitle);
 
-  const makeSection = (title) => {
-    const sec = document.createElement("div");
-    sec.className = "dev-section";
-    const h = document.createElement("div");
-    h.className = "dev-section-title";
-    h.textContent = title;
-    sec.appendChild(h);
-    return sec;
-  };
-
-  const makeBtn = (label, cls, fn) => {
+  const makeQBtn = (label, cls, fn) => {
     const b = document.createElement("button");
-    b.className = `dev-mini-btn${cls ? " " + cls : ""}`;
+    b.className = `dev-q-btn${cls ? " " + cls : ""}`;
     b.textContent = label;
     b.onclick = fn;
     return b;
   };
 
-  const makeLiveNum = (label, val, min, max, onChange) => {
-    const wrap = document.createElement("label");
-    wrap.className = "dev-field";
-    wrap.textContent = label;
-    const inp = document.createElement("input");
-    inp.type = "number";
-    inp.className = "dev-num";
-    inp.min = String(min);
-    inp.max = String(max);
-    inp.value = String(val);
-    inp.onchange = () => {
-      const n = Math.max(min, Math.min(max, Number(inp.value) || 0));
-      inp.value = String(n);
-      onChange(n);
-    };
-    wrap.appendChild(inp);
-    return { wrap, inp };
-  };
+  const p = state.players[accountState.devPlayerIdx] || state.players[0];
 
-  const makePlayerRow = () => {
-    const row = document.createElement("div");
-    row.className = "dev-row";
-    const sel = document.createElement("select");
-    sel.className = "dev-select";
+  quick.appendChild(makeQBtn("Revive / Un-Die", "dq-green", devReviveAll));
+  quick.appendChild(makeQBtn("+500 Le Coin", "dq-gold", () => {
+    if (!p) return;
+    p.bux += 500;
+    devCommit(true, "+500 le coin");
+  }));
+  quick.appendChild(makeQBtn("+10 NRG", "dq-blue", () => {
+    if (!p) return;
+    p.energy += 10;
+    devCommit(true, "+10 NRG");
+  }));
+  quick.appendChild(makeQBtn("Kill All Enemies", "dq-red", () => {
+    state.enemies.forEach((en) => { en.hp = 0; en.dialog = "x_x"; en.deathStamp = "DEV'D!"; });
+    closeDevModal();
+    checkBattleEnd();
+    syncOnline();
+    render();
+  }));
+  sidebar.appendChild(quick);
+  shell.appendChild(sidebar);
+
+  const main = document.createElement("div");
+  main.className = "dev-main";
+
+  const topbar = document.createElement("div");
+  topbar.className = "dev-topbar";
+
+  const topLeft = document.createElement("div");
+  topLeft.className = "dev-top-left";
+  const tabNames = {
+    player: "Player, Gun & Relics",
+    cards: "Cards & Piles",
+    enemies: "Enemies & Variants",
+    dialogue: "Dialogue, AI Brain & Fake Players",
+    scene: "Scenes & Events"
+  };
+  const heading = document.createElement("h3");
+  heading.textContent = tabNames[accountState.devTab] || "DEV";
+  topLeft.appendChild(heading);
+
+  if (state.players.length > 1) {
+    const pSel = document.createElement("select");
+    pSel.className = "dev-d-select";
     state.players.forEach((pl, i) => {
       const opt = document.createElement("option");
       opt.value = String(i);
-      opt.textContent = `${pl.name} (${pl.hp}/${pl.maxHp} HP)`;
+      opt.textContent = `${pl.name} (${pl.hp}/${pl.maxHp})`;
       if (i === accountState.devPlayerIdx) opt.selected = true;
-      sel.appendChild(opt);
+      pSel.appendChild(opt);
     });
-    sel.onchange = () => {
-      accountState.devPlayerIdx = Number(sel.value);
+    pSel.onchange = () => {
+      accountState.devPlayerIdx = Number(pSel.value);
       showDevModal(accountState.devTab);
     };
-    row.appendChild(sel);
-    return row;
+    topLeft.appendChild(pSel);
+  }
+  topbar.appendChild(topLeft);
+
+  const topRight = document.createElement("div");
+  topRight.className = "dev-top-right";
+
+  const toast = document.createElement("div");
+  toast.id = "dev-toast";
+  toast.className = "dev-toast hidden";
+  topRight.appendChild(toast);
+
+  const closeX = document.createElement("button");
+  closeX.className = "dev-close-x";
+  closeX.textContent = "✕";
+  closeX.onclick = closeDevModal;
+  attachDevTip(closeX, "Close Dev Menu", "Shortcut: F9 or Escape");
+  topRight.appendChild(closeX);
+
+  topbar.appendChild(topRight);
+  main.appendChild(topbar);
+
+  const body = document.createElement("div");
+  body.className = "dev-body";
+  main.appendChild(body);
+  shell.appendChild(main);
+
+  const makeCardBox = (title) => {
+    const box = document.createElement("div");
+    box.className = "dev-box";
+    const h = document.createElement("div");
+    h.className = "dev-box-title";
+    h.textContent = title;
+    box.appendChild(h);
+    return box;
   };
 
-  const p = state.players[accountState.devPlayerIdx] || state.players[0];
+  const makeBtn = (label, cls, fn) => {
+    const b = document.createElement("button");
+    b.className = `dev-d-btn${cls ? " " + cls : ""}`;
+    b.textContent = label;
+    b.onclick = fn;
+    return b;
+  };
+
+  const makeNumField = (label, val, min, max, onChange) => {
+    const wrap = document.createElement("div");
+    wrap.className = "dev-d-field";
+    const lbl = document.createElement("span");
+    lbl.textContent = label;
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.className = "dev-d-num";
+    if (min !== null && min !== undefined && min !== -Infinity) {
+      inp.min = String(min);
+    }
+    const hasMax = max !== null && max !== undefined && max !== Infinity;
+    if (hasMax) inp.max = String(max);
+    inp.value = String(val);
+    inp.onchange = () => {
+      let n = Number(inp.value) || 0;
+      if (min !== null && min !== undefined && min !== -Infinity) n = Math.max(min, n);
+      if (hasMax) n = Math.min(max, n);
+      inp.value = String(n);
+      onChange(n);
+    };
+    wrap.appendChild(lbl);
+    wrap.appendChild(inp);
+    return wrap;
+  };
 
   if (accountState.devTab === "player" && p) {
-    const statSec = makeSection("Stats");
-    const topRow = makePlayerRow();
-    topRow.appendChild(makeBtn("Full Heal", "dev-btn-green", () => { p.hp = p.maxHp; devCommit(); }));
-    topRow.appendChild(makeBtn("+10 NRG", "dev-btn-blue", () => { p.energy += 10; devCommit(); }));
-    topRow.appendChild(makeBtn("+500 Le Coin", "", () => { p.bux += 500; devCommit(); }));
-    topRow.appendChild(makeBtn("+50 BLK", "dev-btn-blue", () => { p.block += 50; devCommit(); }));
-    statSec.appendChild(topRow);
+    const split = document.createElement("div");
+    split.className = "dev-two-col";
 
-    const numRow = document.createElement("div");
-    numRow.className = "dev-row";
+    const statBox = makeCardBox("Stats & Statuses");
+    const sGrid = document.createElement("div");
+    sGrid.className = "dev-field-grid";
     [
-      makeLiveNum("HP", p.hp, 0, 9999, (v) => { p.hp = Math.min(p.maxHp, v); devCommit(false); }).wrap,
-      makeLiveNum("MaxHP", p.maxHp, 1, 9999, (v) => { p.maxHp = v; p.hp = Math.min(p.hp, v); devCommit(false); }).wrap,
-      makeLiveNum("BLK", p.block, 0, 9999, (v) => { p.block = v; devCommit(false); }).wrap,
-      makeLiveNum("NRG", p.energy, 0, 999, (v) => { p.energy = v; devCommit(false); }).wrap,
-      makeLiveNum("MaxNRG", p.baseMaxEnergy, 1, 999, (v) => { p.baseMaxEnergy = v; devCommit(false); }).wrap,
-      makeLiveNum("LeCoin", p.bux, 0, 99999, (v) => { p.bux = v; devCommit(false); }).wrap
-    ].forEach((el) => numRow.appendChild(el));
-    statSec.appendChild(numRow);
-    panel.appendChild(statSec);
+      makeNumField("HP", p.hp, 0, Infinity, (v) => { if (v > p.maxHp) p.maxHp = v; p.hp = v; devCommit(false); }),
+      makeNumField("Max HP", p.maxHp, 1, Infinity, (v) => { p.maxHp = v; p.hp = Math.min(p.hp, v); devCommit(false); }),
+      makeNumField("Block", p.block, 0, Infinity, (v) => { p.block = v; devCommit(false); }),
+      makeNumField("NRG", p.energy, 0, Infinity, (v) => { p.energy = v; devCommit(false); }),
+      makeNumField("Max NRG", p.baseMaxEnergy, 1, Infinity, (v) => { p.baseMaxEnergy = v; devCommit(false); }),
+      makeNumField("Le Coin", p.bux, 0, Infinity, (v) => { p.bux = v; devCommit(false); }),
+      makeNumField("Stun", p.statuses.stunned, 0, 99, (v) => { p.statuses.stunned = v; devCommit(false); }),
+      makeNumField("Poison", p.statuses.poisoned, 0, 99, (v) => { p.statuses.poisoned = v; devCommit(false); }),
+      makeNumField("Annoy", p.statuses.annoyed, 0, 99, (v) => { p.statuses.annoyed = v; devCommit(false); }),
+      makeNumField("AnnoyAtk", p.statuses.annoyedAtk, 0, 99, (v) => { p.statuses.annoyedAtk = v; devCommit(false); })
+    ].forEach((el) => sGrid.appendChild(el));
+    statBox.appendChild(sGrid);
 
-    const gunSec = makeSection("The Gun");
-    const gunWrap = document.createElement("div");
-    gunWrap.className = "dev-gun-box";
+    const sBtns = document.createElement("div");
+    sBtns.className = "dev-d-row";
+    sBtns.appendChild(makeBtn("Full Heal", "db-green", () => { p.hp = p.maxHp; devCommit(true, "Full HP"); }));
+    sBtns.appendChild(makeBtn("+50 BLK", "db-blue", () => { p.block += 50; devCommit(true, "+50 BLK"); }));
+    sBtns.appendChild(makeBtn(`Embarrassed: ${p.statuses.embarrassed > 0 ? "ON" : "OFF"}`, p.statuses.embarrassed > 0 ? "db-red" : "db-muted", () => {
+      p.statuses.embarrassed = p.statuses.embarrassed > 0 ? 0 : 1;
+      devCommit();
+    }));
+    sBtns.appendChild(makeBtn("Clear Statuses", "db-red", () => {
+      p.statuses = { stunned: 0, poisoned: 0, annoyed: 0, annoyedAtk: 0, embarrassed: 0 };
+      devCommit(true, "Cleared statuses");
+    }));
+    statBox.appendChild(sBtns);
+    split.appendChild(statBox);
+
+    const gunBox = makeCardBox("The Gun");
+    const gunTop = document.createElement("div");
+    gunTop.className = "dev-gun-stage";
 
     const gunImg = document.createElement("img");
-    gunImg.className = "dev-gun-preview";
+    gunImg.className = "dev-gun-img";
     gunImg.alt = "gun";
     loadArt(CARD_LIBRARY.gun.getImage(p), (url) => { gunImg.src = url; });
-    gunWrap.appendChild(gunImg);
+    gunTop.appendChild(gunImg);
 
-    const gunControls = document.createElement("div");
-    gunControls.className = "dev-gun-controls";
+    const gMeta = document.createElement("div");
+    gMeta.className = "dev-gun-meta";
 
-    const gRow1 = document.createElement("div");
-    gRow1.className = "dev-row";
-    gRow1.appendChild(makeBtn(`Has Gun: ${p.hasGun ? "ON" : "OFF"}`, p.hasGun ? "dev-btn-green" : "dev-btn-muted", () => {
+    const chambers = document.createElement("div");
+    chambers.className = "dev-chambers";
+    for (let i = 1; i <= 6; i++) {
+      const ch = document.createElement("button");
+      const isLoaded = i <= p.gunBullets;
+      const isBlue = i === p.gunBluePos && isLoaded;
+      ch.className = `dev-chamber${isBlue ? " ch-blue" : isLoaded ? " ch-gold" : ""}`;
+      ch.textContent = String(i);
+      const chDesc = isBlue
+        ? "Blue bullet loaded here — click to clear blue."
+        : isLoaded
+        ? "Normal bullet loaded — click to make this chamber the Blue bullet."
+        : `Empty chamber — click to load ${i}/6 bullets.`;
+      attachDevTip(ch, `Chamber #${i}`, chDesc);
+      ch.onclick = () => {
+        p.hasGun = true;
+        if (!isLoaded) p.gunBullets = i;
+        else if (isBlue) p.gunBluePos = 0;
+        else p.gunBluePos = i;
+        if (!p.hand.some((c) => c.id === "gun")) p.hand.unshift(makeCard("gun", 1));
+        devCommit();
+      };
+      chambers.appendChild(ch);
+    }
+    gMeta.appendChild(chambers);
+
+    const gRow = document.createElement("div");
+    gRow.className = "dev-d-row";
+    gRow.appendChild(makeBtn(`Gun: ${p.hasGun ? "ON" : "OFF"}`, p.hasGun ? "db-green" : "db-muted", () => {
       p.hasGun = !p.hasGun;
       if (p.hasGun && !p.hand.some((c) => c.id === "gun")) p.hand.unshift(makeCard("gun", 1));
       if (!p.hasGun) p.hand = p.hand.filter((c) => c.id !== "gun");
       devCommit();
     }));
-    gRow1.appendChild(makeBtn(`Gun Fired: ${p.gunFiredThisTurn ? "YES" : "NO"}`, p.gunFiredThisTurn ? "dev-btn-red" : "dev-btn-green", () => {
+    gRow.appendChild(makeBtn(`Fired: ${p.gunFiredThisTurn ? "YES" : "NO"}`, p.gunFiredThisTurn ? "db-red" : "db-green", () => {
       p.gunFiredThisTurn = !p.gunFiredThisTurn;
       devCommit();
     }));
-    gRow1.appendChild(makeBtn(`Speedloader: ${p.usedSpeedloader ? "USED" : "READY"}`, p.usedSpeedloader ? "dev-btn-muted" : "dev-btn-green", () => {
-      p.usedSpeedloader = !p.usedSpeedloader;
+    gRow.appendChild(makeBtn("Empty", "db-muted", () => {
+      p.gunBullets = 0;
+      p.gunBluePos = 0;
       devCommit();
     }));
-    gunControls.appendChild(gRow1);
-
-    const gRow2 = document.createElement("div");
-    gRow2.className = "dev-row";
-    gRow2.appendChild(makeBtn("- Bullet", "dev-btn-muted", () => {
-      p.gunBullets = Math.max(0, p.gunBullets - 1);
-      if (p.gunBluePos > p.gunBullets) p.gunBluePos = 0;
-      devCommit();
-    }));
-    gRow2.appendChild(makeBtn(`Bullets: ${p.gunBullets}/6`, "", () => {
-      p.gunBullets = p.gunBullets >= 6 ? 0 : p.gunBullets + 1;
-      if (p.gunBluePos > p.gunBullets) p.gunBluePos = 0;
-      devCommit();
-    }));
-    gRow2.appendChild(makeBtn("+ Bullet", "dev-btn-green", () => {
-      p.hasGun = true;
-      p.gunBullets = Math.min(6, p.gunBullets + 1);
-      devCommit();
-    }));
-    gRow2.appendChild(makeBtn(`Blue: ${p.gunBluePos ? "#" + p.gunBluePos : "OFF"}`, p.gunBluePos ? "dev-btn-blue" : "dev-btn-muted", () => {
-      if (p.gunBullets === 0) {
-        p.gunBullets = 1;
-        p.gunBluePos = 1;
-      } else {
-        p.gunBluePos = p.gunBluePos >= p.gunBullets ? 0 : p.gunBluePos + 1;
-      }
-      devCommit();
-    }));
-    gRow2.appendChild(makeBtn("Full + Blue", "dev-btn-blue", () => {
+    gRow.appendChild(makeBtn("Full + Blue", "db-blue", () => {
       p.hasGun = true;
       p.gunBullets = 6;
       p.gunBluePos = 1;
       p.gunFiredThisTurn = false;
       if (!p.hand.some((c) => c.id === "gun")) p.hand.unshift(makeCard("gun", 1));
-      devCommit();
+      devCommit(true, "Loaded 6/6 + Blue");
     }));
-    gunControls.appendChild(gRow2);
+    gMeta.appendChild(gRow);
+    gunTop.appendChild(gMeta);
+    gunBox.appendChild(gunTop);
+    split.appendChild(gunBox);
+    body.appendChild(split);
 
-    gunWrap.appendChild(gunControls);
-    gunSec.appendChild(gunWrap);
-    panel.appendChild(gunSec);
+    const devRelBox = makeCardBox("DEV-ONLY RELICS");
+    const devRelGrid = document.createElement("div");
+    devRelGrid.className = "dev-chip-grid";
+    Object.values(RELIC_LIBRARY)
+      .filter((r) => r.devOnly)
+      .forEach((r) => {
+        const owned = p.relics.includes(r.id);
+        const btn = makeBtn(r.name, owned ? "db-purple" : "db-muted", () => {
+          if (owned) p.relics = p.relics.filter((id) => id !== r.id);
+          else p.relics.push(r.id);
+          devCommit(true, `${owned ? "Removed" : "Added"} ${r.name}`);
+        });
+        attachDevTip(btn, `${r.name} [DEV]`, r.desc);
+        devRelGrid.appendChild(btn);
+      });
+    devRelBox.appendChild(devRelGrid);
+    body.appendChild(devRelBox);
 
-    const stSec = makeSection("Statuses");
-    const stRow = document.createElement("div");
-    stRow.className = "dev-row";
-    [
-      makeLiveNum("Stun", p.statuses.stunned, 0, 99, (v) => { p.statuses.stunned = v; devCommit(false); }).wrap,
-      makeLiveNum("Poison", p.statuses.poisoned, 0, 99, (v) => { p.statuses.poisoned = v; devCommit(false); }).wrap,
-      makeLiveNum("Annoy", p.statuses.annoyed, 0, 99, (v) => { p.statuses.annoyed = v; devCommit(false); }).wrap,
-      makeLiveNum("AnnoyAtk", p.statuses.annoyedAtk, 0, 99, (v) => { p.statuses.annoyedAtk = v; devCommit(false); }).wrap,
-      makeBtn(`Embarrassed: ${p.statuses.embarrassed > 0 ? "YES" : "NO"}`, p.statuses.embarrassed > 0 ? "dev-btn-red" : "dev-btn-muted", () => {
-        p.statuses.embarrassed = p.statuses.embarrassed > 0 ? 0 : 1;
-        devCommit();
-      }),
-      makeBtn("Clear", "dev-btn-red", () => {
-        p.statuses = { stunned: 0, poisoned: 0, annoyed: 0, annoyedAtk: 0, embarrassed: 0 };
-        devCommit();
-      })
-    ].forEach((el) => stRow.appendChild(el));
-    stSec.appendChild(stRow);
-    panel.appendChild(stSec);
-
-    const relSec = makeSection("Relics (click to toggle)");
-    const rTop = document.createElement("div");
-    rTop.className = "dev-row";
-    rTop.appendChild(makeBtn("Give All", "dev-btn-green", () => {
-      p.relics = Object.keys(RELIC_LIBRARY);
-      devCommit();
+    const normalRelics = Object.values(RELIC_LIBRARY).filter((r) => !r.devOnly);
+    const relBox = makeCardBox(`Normal & Boss Relics (${p.relics.filter((id) => RELIC_LIBRARY[id] && !RELIC_LIBRARY[id].devOnly).length}/${normalRelics.length})`);
+    const rAct = document.createElement("div");
+    rAct.className = "dev-d-row";
+    rAct.appendChild(makeBtn("Give All Normal", "db-green", () => {
+      const devOwned = p.relics.filter((id) => RELIC_LIBRARY[id] && RELIC_LIBRARY[id].devOnly);
+      p.relics = [...normalRelics.map((r) => r.id), ...devOwned];
+      devCommit(true, "Added all normal/boss relics");
     }));
-    rTop.appendChild(makeBtn("Clear All", "dev-btn-red", () => {
-      p.relics = [];
-      devCommit();
-    }));
-    relSec.appendChild(rTop);
+    rAct.appendChild(makeBtn("Clear All Relics", "db-red", () => { p.relics = []; devCommit(true, "Cleared all relics"); }));
+    relBox.appendChild(rAct);
 
     const rGrid = document.createElement("div");
-    rGrid.className = "dev-row";
-    Object.values(RELIC_LIBRARY).forEach((r) => {
+    rGrid.className = "dev-chip-grid";
+    normalRelics.forEach((r) => {
       const owned = p.relics.includes(r.id);
-      const cls = owned ? (r.boss ? "" : "dev-btn-green") : "dev-btn-muted";
+      const cls = owned ? (r.boss ? "db-gold" : "db-green") : "db-muted";
       const btn = makeBtn(r.name, cls, () => {
         if (owned) p.relics = p.relics.filter((id) => id !== r.id);
         else p.relics.push(r.id);
         devCommit();
       });
-      btn.title = r.desc;
+      attachDevTip(btn, `${r.name}${r.boss ? " [BOSS]" : ""}`, r.desc);
       rGrid.appendChild(btn);
     });
-    relSec.appendChild(rGrid);
-    panel.appendChild(relSec);
-  } else if (accountState.devTab === "addcards" && p) {
-    const topSec = makeSection("Click any card below to add it");
-    const ctrlRow = makePlayerRow();
-
-    [
-      { id: "hand", label: `Hand (${p.hand.length})` },
-      { id: "drawPile", label: `Draw (${p.drawPile.length})` },
-      { id: "discardPile", label: `Disc (${p.discardPile.length})` },
-      { id: "masterDeck", label: `Deck (${p.masterDeck.length})` }
-    ].forEach((dest) => {
-      const b = document.createElement("button");
-      b.className = `tab-btn${accountState.devAddDest === dest.id ? " active" : ""}`;
-      b.textContent = dest.label;
-      b.onclick = () => {
-        accountState.devAddDest = dest.id;
-        showDevModal("addcards");
-      };
-      ctrlRow.appendChild(b);
+    relBox.appendChild(rGrid);
+    body.appendChild(relBox);
+  } else if (accountState.devTab === "cards" && p) {
+    const pileBtns = {};
+    const bar = document.createElement("div");
+    bar.className = "dev-toolbar";
+    const pileMeta = [
+      { id: "hand", label: "Hand" },
+      { id: "drawPile", label: "Draw" },
+      { id: "discardPile", label: "Disc" },
+      { id: "masterDeck", label: "Deck" }
+    ];
+    pileMeta.forEach((pt) => {
+      const b = makeBtn(`${pt.label} (${p[pt.id].length})`, accountState.devPileTab === pt.id ? "db-gold" : "db-muted", () => {
+        accountState.devPileTab = pt.id;
+        showDevModal("cards");
+      });
+      pileBtns[pt.id] = b;
+      bar.appendChild(b);
     });
+    bar.appendChild(makeBtn("Draw 1", "db-blue", () => { drawCards(p, 1); devCommit(true, "Drew 1"); }));
+    bar.appendChild(makeBtn("All +1", "db-green", () => {
+      (p[accountState.devPileTab] || []).forEach((c) => { if (c.id !== "gun") c.level = (c.level || 1) + 1; });
+      devCommit(true, "Upgraded pile");
+    }));
+    bar.appendChild(makeBtn("Clear Pile", "db-red", () => {
+      p[accountState.devPileTab] = [];
+      devCommit(true, "Cleared pile");
+    }));
+    body.appendChild(bar);
 
-    ctrlRow.appendChild(makeLiveNum("Lv", accountState.devAddLv, 1, 20, (v) => {
-      accountState.devAddLv = v;
-    }).wrap);
+    const curLabel = { hand: "Hand", drawPile: "Draw Pile", discardPile: "Discard Pile", masterDeck: "Master Deck" }[accountState.devPileTab] || "Pile";
+    const pileBox = makeCardBox(`Current ${curLabel}`);
+    const pileGrid = document.createElement("div");
+    pileGrid.className = "dev-add-grid dev-pile-scroll";
+    pileBox.appendChild(pileGrid);
+    body.appendChild(pileBox);
+
+    const renderCurrentPile = () => {
+      if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
+      const pileArr = p[accountState.devPileTab] || [];
+      pileMeta.forEach((pt) => {
+        if (pileBtns[pt.id]) pileBtns[pt.id].textContent = `${pt.label} (${p[pt.id].length})`;
+      });
+      pileGrid.innerHTML = "";
+      if (pileArr.length === 0) {
+        const emp = document.createElement("div");
+        emp.className = "dev-empty";
+        emp.textContent = "This pile is empty.";
+        pileGrid.appendChild(emp);
+        return;
+      }
+      pileArr.forEach((c, idx) => {
+        const def = CARD_LIBRARY[c.id];
+        const tile = document.createElement("div");
+        tile.className = "dev-pile-tile";
+
+        const thumb = document.createElement("div");
+        thumb.className = "dev-add-thumb";
+        thumb.textContent = (def && def.fallbackEmoji) || "🃏";
+        const imgPath = def ? (def.getImage ? def.getImage(p) : def.image) : null;
+        if (imgPath) {
+          loadArt(imgPath, (url) => {
+            thumb.innerHTML = `<img src="${url}" loading="lazy" alt="${def.name}" />`;
+          });
+        }
+
+        const mid = document.createElement("div");
+        mid.className = "dev-add-info";
+        mid.innerHTML = `<strong>${def ? def.name : c.id}</strong><span>Lv ${c.level || 1}</span>`;
+
+        const btns = document.createElement("div");
+        btns.className = "dev-pile-btns";
+        btns.appendChild(makeBtn("+1", "db-green", () => { c.level = (c.level || 1) + 1; renderCurrentPile(); devCommit(false); }));
+        btns.appendChild(makeBtn("-1", "db-muted", () => { c.level = Math.max(1, (c.level || 1) - 1); renderCurrentPile(); devCommit(false); }));
+        btns.appendChild(makeBtn("✕", "db-red", () => { pileArr.splice(idx, 1); renderCurrentPile(); devCommit(false); }));
+
+        tile.appendChild(thumb);
+        tile.appendChild(mid);
+        tile.appendChild(btns);
+        if (typeof attachFloatingCardTip === "function") attachFloatingCardTip(tile, c, p, false);
+        pileGrid.appendChild(tile);
+      });
+    };
+    renderCurrentPile();
+
+    const addBox = makeCardBox(`Add Card into ${curLabel}`);
+    const addBar = document.createElement("div");
+    addBar.className = "dev-toolbar";
+    addBar.appendChild(makeNumField("Add Lv", accountState.devAddLv, 1, Infinity, (v) => { accountState.devAddLv = v; }));
 
     const searchInp = document.createElement("input");
-    searchInp.className = "dev-text";
+    searchInp.className = "dev-d-search";
     searchInp.placeholder = "search card...";
     searchInp.value = accountState.devCardFilter || "";
-    ctrlRow.appendChild(searchInp);
-    topSec.appendChild(ctrlRow);
-    panel.appendChild(topSec);
+    addBar.appendChild(searchInp);
 
-    const grid = document.createElement("div");
-    grid.className = "dev-card-grid";
+    ["all", "common", "uncommon", "rare", "curse", "special"].forEach((rk) => {
+      addBar.appendChild(makeBtn(rk.toUpperCase(), accountState.devAddRarity === rk ? "db-purple" : "db-muted", () => {
+        accountState.devAddRarity = rk;
+        showDevModal("cards");
+      }));
+    });
+    addBox.appendChild(addBar);
 
+    const addGrid = document.createElement("div");
+    addGrid.className = "dev-add-grid";
+    addBox.appendChild(addGrid);
+    body.appendChild(addBox);
+
+    const rarRank = { common: 0, uncommon: 1, rare: 2, special: 3, curse: 4 };
     const fillCards = () => {
       const q = (searchInp.value || "").trim().toLowerCase();
       accountState.devCardFilter = searchInp.value;
-      grid.innerHTML = "";
+      addGrid.innerHTML = "";
       Object.values(CARD_LIBRARY)
+        .filter((c) => accountState.devAddRarity === "all" || c.rarity === accountState.devAddRarity)
         .filter((c) => !q || c.name.toLowerCase().includes(q) || c.id.toLowerCase().includes(q))
-        .sort((a, b) => a.name.localeCompare(b.name))
+        .sort((a, b) => {
+          const ra = rarRank[a.rarity] !== undefined ? rarRank[a.rarity] : 9;
+          const rb = rarRank[b.rarity] !== undefined ? rarRank[b.rarity] : 9;
+          if (ra !== rb) return ra - rb;
+          return a.name.localeCompare(b.name);
+        })
         .forEach((def) => {
-          const slot = document.createElement("div");
-          slot.className = "dev-card-slot";
-          const preview = makeCard(def.id, accountState.devAddLv);
-          const cardEl = buildCardElement(preview, -1, true, 0, p);
-          cardEl.title = `${def.name}: ${getCardDesc(preview, p, true, false)}`;
-          cardEl.onclick = () => {
-            p[accountState.devAddDest].push(makeCard(def.id, accountState.devAddLv));
+          const tile = document.createElement("button");
+          tile.className = `dev-add-tile rar-border-${def.rarity}`;
+
+          const thumb = document.createElement("div");
+          thumb.className = "dev-add-thumb";
+          thumb.textContent = def.fallbackEmoji || "🃏";
+          const imgPath = def.getImage ? def.getImage(p) : def.image;
+          if (imgPath) {
+            loadArt(imgPath, (url) => {
+              thumb.innerHTML = `<img src="${url}" loading="lazy" alt="${def.name}" />`;
+            });
+          }
+
+          const info = document.createElement("div");
+          info.className = "dev-add-info";
+          info.innerHTML = `<strong>${def.name}</strong><span>${def.cost} NRG • ${def.rarity}</span>`;
+
+          tile.appendChild(thumb);
+          tile.appendChild(info);
+          tile.addEventListener("mouseenter", () => {
+            if (typeof showFloatingCardTip === "function") showFloatingCardTip(tile, makeCard(def.id, accountState.devAddLv), p, false);
+          });
+          tile.addEventListener("mouseleave", () => {
+            if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
+          });
+          tile.onclick = () => {
+            p[accountState.devPileTab].push(makeCard(def.id, accountState.devAddLv));
             playSfx("card", false);
-            devCommit();
+            renderCurrentPile();
+            devCommit(false, `+1 ${def.name} (Lv${accountState.devAddLv}) -> ${curLabel}`);
           };
-          const cap = document.createElement("div");
-          cap.className = "dev-card-cap";
-          cap.textContent = def.name;
-          slot.appendChild(cardEl);
-          slot.appendChild(cap);
-          grid.appendChild(slot);
+          addGrid.appendChild(tile);
         });
     };
     searchInp.oninput = fillCards;
     fillCards();
-    panel.appendChild(grid);
-  } else if (accountState.devTab === "piles" && p) {
-    const pileSec = makeSection("Active Piles");
-    const pTabs = makePlayerRow();
-    [
-      { id: "hand", label: `Hand (${p.hand.length})` },
-      { id: "drawPile", label: `Draw (${p.drawPile.length})` },
-      { id: "discardPile", label: `Disc (${p.discardPile.length})` },
-      { id: "masterDeck", label: `Deck (${p.masterDeck.length})` }
-    ].forEach((pt) => {
-      const b = document.createElement("button");
-      b.className = `tab-btn${accountState.devPileTab === pt.id ? " active" : ""}`;
-      b.textContent = pt.label;
-      b.onclick = () => {
-        accountState.devPileTab = pt.id;
-        showDevModal("piles");
-      };
-      pTabs.appendChild(b);
-    });
-    const pileArr = p[accountState.devPileTab] || [];
-    pTabs.appendChild(makeBtn("Draw 1", "dev-btn-blue", () => { drawCards(p, 1); devCommit(); }));
-    pTabs.appendChild(makeBtn("All +1", "dev-btn-green", () => { pileArr.forEach((c) => { if (c.id !== "gun") c.level = (c.level || 1) + 1; }); devCommit(); }));
-    pTabs.appendChild(makeBtn("Clear", "dev-btn-red", () => { p[accountState.devPileTab] = []; devCommit(); }));
-    pileSec.appendChild(pTabs);
-    panel.appendChild(pileSec);
-
-    const grid = document.createElement("div");
-    grid.className = "dev-card-grid";
-    if (pileArr.length === 0) {
-      const emp = document.createElement("div");
-      emp.className = "settings-info";
-      emp.textContent = "pile is empty";
-      grid.appendChild(emp);
-    } else {
-      pileArr.forEach((c, idx) => {
-        const def = CARD_LIBRARY[c.id];
-        const slot = document.createElement("div");
-        slot.className = "dev-card-slot";
-        const cardEl = buildCardElement(c, -1, true, 0, p);
-        cardEl.classList.add("view-only");
-        cardEl.title = `${def ? def.name : c.id} Lv ${c.level || 1}`;
-
-        const cap = document.createElement("div");
-        cap.className = "dev-card-cap";
-        cap.textContent = `${def ? def.name : c.id} (Lv ${c.level || 1})`;
-
-        const btns = document.createElement("div");
-        btns.className = "dev-card-btns";
-        btns.appendChild(makeBtn("+1", "dev-btn-green", () => { c.level = (c.level || 1) + 1; devCommit(); }));
-        btns.appendChild(makeBtn("-1", "dev-btn-muted", () => { c.level = Math.max(1, (c.level || 1) - 1); devCommit(); }));
-        btns.appendChild(makeBtn("X", "dev-btn-red", () => { pileArr.splice(idx, 1); devCommit(); }));
-
-        slot.appendChild(cardEl);
-        slot.appendChild(cap);
-        slot.appendChild(btns);
-        grid.appendChild(slot);
-      });
-    }
-    panel.appendChild(grid);
   } else if (accountState.devTab === "enemies") {
-    const spSec = makeSection("Click an enemy to spawn");
+    const spBox = makeCardBox("Spawn Enemy (Click multiple variants to stack!)");
     const optRow = document.createElement("div");
-    optRow.className = "dev-row";
-
-    const vSel = document.createElement("select");
-    vSel.className = "dev-select";
-    Object.keys(ENEMY_VARIANTS).forEach((vk) => {
-      const opt = document.createElement("option");
-      opt.value = vk;
-      opt.textContent = `Variant: ${vk}`;
-      if (accountState.devSpawnVar === vk) opt.selected = true;
-      vSel.appendChild(opt);
-    });
-    vSel.onchange = () => { accountState.devSpawnVar = vSel.value; };
+    optRow.className = "dev-d-row";
 
     const rkSel = document.createElement("select");
-    rkSel.className = "dev-select";
+    rkSel.className = "dev-d-select";
     ["fight", "elite", "boss"].forEach((rk) => {
       const opt = document.createElement("option");
       opt.value = rk;
@@ -1207,203 +1452,442 @@ function showDevModal(tab = null) {
     });
     rkSel.onchange = () => { accountState.devSpawnRank = rkSel.value; };
 
-    const lvF = makeLiveNum("Lv", accountState.devSpawnLv, 1, 99, (v) => { accountState.devSpawnLv = v; });
-
-    optRow.appendChild(vSel);
     optRow.appendChild(rkSel);
-    optRow.appendChild(lvF.wrap);
-    optRow.appendChild(makeBtn("Reroll Intents", "dev-btn-blue", () => {
+    optRow.appendChild(makeNumField("Lv", accountState.devSpawnLv, 1, Infinity, (v) => { accountState.devSpawnLv = v; }));
+
+    Object.keys(ENEMY_VARIANTS)
+      .filter((vk) => vk !== "normal")
+      .forEach((vk) => {
+        const vd = ENEMY_VARIANTS[vk];
+        const active = accountState.devSpawnVars.includes(vk);
+        const vb = makeBtn(vk.toUpperCase(), active ? "db-gold" : "db-muted", () => {
+          if (active) accountState.devSpawnVars = accountState.devSpawnVars.filter((x) => x !== vk);
+          else accountState.devSpawnVars.push(vk);
+          showDevModal("enemies");
+        });
+        if (vd && vd.desc) attachDevTip(vb, vd.label, vd.desc);
+        optRow.appendChild(vb);
+      });
+
+    optRow.appendChild(makeBtn("Reroll Intents", "db-blue", () => {
       state.enemies.forEach((en) => { if (en.hp > 0) rollEnemyMoves(en); });
-      devCommit();
+      devCommit(true, "Rerolled enemy intents");
     }));
-    optRow.appendChild(makeBtn("Kill All", "dev-btn-red", () => {
-      state.enemies.forEach((en) => { en.hp = 0; en.dialog = "x_x"; });
-      closeModal();
-      checkBattleEnd();
-      syncOnline();
-      render();
+    optRow.appendChild(makeBtn("Trigger Beef", "db-purple", () => {
+      if (typeof tryTriggerEnemyBeef === "function" && tryTriggerEnemyBeef(true)) {
+        syncOnline();
+        showDevToast("Triggered enemy beef!");
+      } else {
+        showDevToast("Need 2+ living enemies!");
+      }
     }));
-    spSec.appendChild(optRow);
+    spBox.appendChild(optRow);
 
     const picker = document.createElement("div");
-    picker.className = "dev-enemy-picker";
+    picker.className = "dev-spawn-grid";
     Object.values(ENEMY_TYPES).forEach((et) => {
-      const tile = document.createElement("div");
-      tile.className = "dev-enemy-tile";
-      const img = document.createElement("img");
-      img.alt = et.id;
-      loadArt(et.image, (url) => { img.src = url; });
+      const tile = document.createElement("button");
+      tile.className = `dev-spawn-tile${et.bossOnly ? " sp-boss" : ""}`;
+      const thumb = document.createElement("div");
+      thumb.className = "dev-spawn-thumb";
+      thumb.textContent = et.emoji || "💀";
+      loadArt(et.image, (url) => { thumb.innerHTML = `<img src="${url}" alt="${et.id}" />`; }, false, () => {
+        if (et.fallbackImage) loadArt(et.fallbackImage, (url) => { thumb.innerHTML = `<img src="${url}" alt="${et.id}" />`; });
+      });
       const lbl = document.createElement("span");
-      lbl.textContent = et.id;
-      tile.appendChild(img);
+      lbl.textContent = et.name || et.id;
+      tile.appendChild(thumb);
       tile.appendChild(lbl);
+      attachDevTip(tile, `${et.name || et.id} (Base ${et.maxHp} HP)`, et.trait || "Click to spawn");
       tile.onclick = () => {
-        const ne = createEnemy(et.id, state.enemies.length, Math.max(1, state.fightsWon + 1), accountState.devSpawnRank);
+        const ne = createEnemy(et.id, state.enemies.length, Math.max(1, state.fightsWon + 1), accountState.devSpawnRank, [...accountState.devSpawnVars]);
         ne.level = Math.max(1, accountState.devSpawnLv || 1);
-        ne.variantId = accountState.devSpawnVar;
-        const vd = ENEMY_VARIANTS[accountState.devSpawnVar];
-        if (vd) {
-          ne.block += vd.startBlock;
-          ne.statuses.annoyed = vd.startAnnoyed;
-          ne.statuses.annoyedAtk = vd.startAnnoyed > 0 ? 1 : 0;
-          ne.statuses.oiled = vd.startOiled;
-        }
         rollEnemyMoves(ne);
         state.enemies.push(ne);
         playSfx("card", false);
-        devCommit();
+        devCommit(true, `Spawned ${et.name || et.id}`);
       };
       picker.appendChild(tile);
     });
-    spSec.appendChild(picker);
-    panel.appendChild(spSec);
+    spBox.appendChild(picker);
+    body.appendChild(spBox);
 
-    const actSec = makeSection(`Active Enemies (${state.enemies.length})`);
-    const eList = document.createElement("div");
-    eList.className = "dev-list";
+    const actBox = makeCardBox(`Active Enemies (${state.enemies.length})`);
     if (state.enemies.length === 0) {
       const emp = document.createElement("div");
-      emp.className = "settings-info";
-      emp.textContent = "no enemies in arena";
-      eList.appendChild(emp);
+      emp.className = "dev-empty";
+      emp.textContent = "No enemies currently in the arena.";
+      actBox.appendChild(emp);
     } else {
+      const list = document.createElement("div");
+      list.className = "dev-active-enemies";
       state.enemies.forEach((en, idx) => {
-        const box = document.createElement("div");
-        box.className = "dev-enemy-card";
+        const tmpl = ENEMY_TYPES[en.typeId] || {};
+        const enVars = getEnemyVariants(en);
+        const fear = typeof computeEnemyFear === "function" ? computeEnemyFear(en) : 0;
+        const row = document.createElement("div");
+        row.className = "dev-en-card";
 
-        const wrap = document.createElement("div");
-        wrap.className = "dev-enemy-row";
+        const head = document.createElement("div");
+        head.className = "dev-d-row";
+        const name = document.createElement("strong");
+        name.textContent = `#${idx + 1} ${tmpl.name || en.typeId} (Fear ${fear}%)`;
+        head.appendChild(name);
+        head.appendChild(makeNumField("HP", en.hp, 0, Infinity, (v) => { if (v > en.maxHp) en.maxHp = v; en.hp = v; devCommit(false); }));
+        head.appendChild(makeNumField("Max", en.maxHp, 1, Infinity, (v) => { en.maxHp = v; en.hp = Math.min(en.hp, v); devCommit(false); }));
+        head.appendChild(makeNumField("BLK", en.block, 0, Infinity, (v) => { en.block = v; devCommit(false); }));
+        head.appendChild(makeNumField("LV", en.level || 1, 1, Infinity, (v) => { en.level = v; rollEnemyMoves(en); devCommit(false); }));
+        row.appendChild(head);
 
-        const thumb = document.createElement("img");
-        thumb.className = "dev-enemy-thumb";
-        thumb.alt = en.typeId;
-        loadArt(en.image, (url) => { thumb.src = url; });
-        wrap.appendChild(thumb);
+        const vRow = document.createElement("div");
+        vRow.className = "dev-d-row";
+        Object.keys(ENEMY_VARIANTS)
+          .filter((vk) => vk !== "normal")
+          .forEach((vk) => {
+            const vd = ENEMY_VARIANTS[vk];
+            const hasV = enVars.includes(vk);
+            const vb = makeBtn(vk.toUpperCase(), hasV ? "db-gold" : "db-muted", () => {
+              const cur = getEnemyVariants(en);
+              en.variants = hasV ? cur.filter((x) => x !== vk) : [...cur, vk];
+              en.variantId = en.variants[0] || "normal";
+              const baseAttacks = tmpl.attacksPerPlayer || 1;
+              let atkBonus = 0;
+              en.variants.forEach((v) => { atkBonus += ENEMY_VARIANTS[v].attacksBonus || 0; });
+              en.attacksPerPlayer = baseAttacks + atkBonus;
+              rollEnemyMoves(en);
+              devCommit();
+            });
+            if (vd && vd.desc) attachDevTip(vb, vd.label, vd.desc);
+            vRow.appendChild(vb);
+          });
+        row.appendChild(vRow);
 
-        const cols = document.createElement("div");
-        cols.className = "dev-gun-controls";
-
-        const r1 = document.createElement("div");
-        r1.className = "dev-row";
-        const head = document.createElement("span");
-        head.className = "dev-label";
-        head.textContent = `#${idx + 1} ${en.typeId}`;
-        r1.appendChild(head);
-        r1.appendChild(makeLiveNum("HP", en.hp, 0, 9999, (v) => { en.hp = Math.min(en.maxHp, v); devCommit(false); }).wrap);
-        r1.appendChild(makeLiveNum("Max", en.maxHp, 1, 9999, (v) => { en.maxHp = v; en.hp = Math.min(en.hp, v); devCommit(false); }).wrap);
-        r1.appendChild(makeLiveNum("BLK", en.block, 0, 9999, (v) => { en.block = v; devCommit(false); }).wrap);
-        r1.appendChild(makeLiveNum("LV", en.level || 1, 1, 99, (v) => { en.level = v; rollEnemyMoves(en); devCommit(false); }).wrap);
-
-        const evSel = document.createElement("select");
-        evSel.className = "dev-select";
-        Object.keys(ENEMY_VARIANTS).forEach((vk) => {
-          const o = document.createElement("option");
-          o.value = vk;
-          o.textContent = vk;
-          if ((en.variantId || "normal") === vk) o.selected = true;
-          evSel.appendChild(o);
-        });
-        evSel.onchange = () => { en.variantId = evSel.value; devCommit(); };
-        r1.appendChild(evSel);
-        cols.appendChild(r1);
-
-        const r2 = document.createElement("div");
-        r2.className = "dev-row";
-        r2.appendChild(makeLiveNum("Stun", en.statuses.stunned, 0, 99, (v) => { en.statuses.stunned = v; rollEnemyMoves(en); devCommit(false); }).wrap);
-        r2.appendChild(makeLiveNum("Psn", en.statuses.poisoned, 0, 99, (v) => { en.statuses.poisoned = v; devCommit(false); }).wrap);
-        r2.appendChild(makeLiveNum("Annoy", en.statuses.annoyed, 0, 99, (v) => { en.statuses.annoyed = v; rollEnemyMoves(en); devCommit(false); }).wrap);
-        r2.appendChild(makeLiveNum("Oil", en.statuses.oiled, 0, 99, (v) => { en.statuses.oiled = v; devCommit(false); }).wrap);
-        r2.appendChild(makeBtn(`2x Atk: ${en.doubleNextAttack ? "ON" : "OFF"}`, en.doubleNextAttack ? "dev-btn-red" : "dev-btn-muted", () => {
+        const row2 = document.createElement("div");
+        row2.className = "dev-d-row";
+        row2.appendChild(makeNumField("Stun", en.statuses.stunned, 0, 99, (v) => { en.statuses.stunned = v; rollEnemyMoves(en); devCommit(false); }));
+        row2.appendChild(makeNumField("Psn", en.statuses.poisoned, 0, 99, (v) => { en.statuses.poisoned = v; devCommit(false); }));
+        row2.appendChild(makeNumField("Annoy", en.statuses.annoyed, 0, 99, (v) => { en.statuses.annoyed = v; rollEnemyMoves(en); devCommit(false); }));
+        row2.appendChild(makeNumField("Oil", en.statuses.oiled, 0, 99, (v) => { en.statuses.oiled = v; devCommit(false); }));
+        row2.appendChild(makeBtn(`2x Atk: ${en.doubleNextAttack ? "ON" : "OFF"}`, en.doubleNextAttack ? "db-red" : "db-muted", () => {
           en.doubleNextAttack = !en.doubleNextAttack;
           rollEnemyMoves(en);
           devCommit();
         }));
-        r2.appendChild(makeBtn("Kill", "dev-btn-red", () => { en.hp = 0; en.dialog = "x_x"; devCommit(); }));
-        r2.appendChild(makeBtn("Remove", "dev-btn-red", () => { state.enemies.splice(idx, 1); devCommit(); }));
-        cols.appendChild(r2);
-
-        wrap.appendChild(cols);
-        box.appendChild(wrap);
-        eList.appendChild(box);
+        row2.appendChild(makeBtn("Force Surrender", "db-purple", () => {
+          closeDevModal();
+          triggerEnemySurrender(idx, null);
+        }));
+        row2.appendChild(makeBtn("Force Flee", "db-blue", () => {
+          closeDevModal();
+          attemptEnemyFlee(en, idx);
+          checkBattleEnd();
+          syncOnline();
+          render();
+        }));
+        row2.appendChild(makeBtn("Kill", "db-red", () => { en.hp = 0; en.dialog = "x_x"; en.deathStamp = "DEV'D!"; devCommit(); }));
+        row2.appendChild(makeBtn("Remove", "db-red", () => { state.enemies.splice(idx, 1); devCommit(); }));
+        row.appendChild(row2);
+        list.appendChild(row);
       });
+      actBox.appendChild(list);
     }
-    actSec.appendChild(eList);
-    panel.appendChild(actSec);
+    body.appendChild(actBox);
+  } else if (accountState.devTab === "dialogue") {
+    if (!Array.isArray(state.fakePlayers)) state.fakePlayers = [];
+    if (!accountState.devDlgTarget) accountState.devDlgTarget = "all";
+    if (!accountState.devDlgCat) accountState.devDlgCat = "Card Played";
+
+    const fakeBox = makeCardBox(`Fake Players (Dialogue Only: ${state.fakePlayers.length})`);
+    const fakeRow = document.createElement("div");
+    fakeRow.className = "dev-d-row";
+    const fInp = document.createElement("input");
+    fInp.className = "dev-d-search";
+    fInp.placeholder = "fake teammate name...";
+    fInp.maxLength = 14;
+    fakeRow.appendChild(fInp);
+    fakeRow.appendChild(makeBtn("+ Add Fake", "db-green", () => {
+      const nm = fInp.value.trim().slice(0, 14) || randomFrom(["Bob", "Timmy", "Goober", "Dave", "Steve", "Greg"]);
+      state.fakePlayers.push(nm);
+      devCommit(true, `Added fake player: ${nm}`);
+    }));
+    fakeRow.appendChild(makeBtn("+3 Random", "db-blue", () => {
+      ["Bob", "Goober", "Timmy"].forEach((nm) => state.fakePlayers.push(nm));
+      devCommit(true, "Added 3 fake players");
+    }));
+    fakeRow.appendChild(makeBtn("Clear Fakes", "db-red", () => {
+      state.fakePlayers = [];
+      devCommit(true, "Cleared fake players");
+    }));
+    fakeBox.appendChild(fakeRow);
+
+    if (state.fakePlayers.length > 0) {
+      const fChips = document.createElement("div");
+      fChips.className = "dev-chip-grid";
+      state.fakePlayers.forEach((nm, idx) => {
+        fChips.appendChild(makeBtn(`${nm} ✕`, "db-gold", () => {
+          state.fakePlayers.splice(idx, 1);
+          devCommit();
+        }));
+      });
+      fakeBox.appendChild(fChips);
+    }
+    body.appendChild(fakeBox);
+
+    const mem = state.waveMemory || {};
+    const rmem = state.runMemory || {};
+    const rep = state.reputation || {};
+    const repLbl = typeof getPlayerRepTitle === "function" ? getPlayerRepTitle(p) : "NOBODY";
+    const memBox = makeCardBox("Reputation, Full AI Memory & Custom Dialog");
+
+    const memInfo = document.createElement("div");
+    memInfo.className = "dev-mem-strip";
+    memInfo.textContent = `REP: ${repLbl} | Kills:${rep.kills || 0} Spared:${rep.spared || 0} Fled:${rep.fled || 0} Bosses:${rep.bossesKilled || 0} | Healed Allies:${rep.healedAllies || 0} (+${rep.totalHpHealed || 0}HP / +${rep.totalBlkGiven || 0}BLK) | Healed/Buffed Enemies:${rep.healedEnemies || 0}/${rep.blockedEnemies || 0} | TotalDMG:${rep.totalDmgDealt || 0}`;
+    memBox.appendChild(memInfo);
+
+    const memGrid = document.createElement("div");
+    memGrid.className = "dev-mem-grid";
+
+    const addMemCard = (title, lines) => {
+      const mc = document.createElement("div");
+      mc.className = "dev-mem-card";
+      const st = document.createElement("strong");
+      st.textContent = title;
+      const bodyDiv = document.createElement("div");
+      bodyDiv.className = "dev-mem-lines";
+      if (!lines || lines.length === 0) {
+        const emp = document.createElement("span");
+        emp.className = "dev-mem-empty";
+        emp.textContent = "none recorded yet";
+        bodyDiv.appendChild(emp);
+      } else {
+        lines.forEach((txt) => {
+          const d = document.createElement("div");
+          d.textContent = txt;
+          bodyDiv.appendChild(d);
+        });
+      }
+      mc.appendChild(st);
+      mc.appendChild(bodyDiv);
+      memGrid.appendChild(mc);
+    };
+
+    const killLines = [
+      ...(mem.killRecords || []).map((k) => `[W${state.wave}] ${k}`),
+      ...(rmem.killedHistory || []).slice(-8).reverse().map((k) => `[W${k.wave}] ${k.killer} ${k.method} ${k.name}`)
+    ];
+    addMemCard(`Kills (${rep.kills || 0})`, killLines.slice(0, 12));
+
+    const playedCounts = Object.entries(rmem.cardsPlayedCounts || {}).map(([k, v]) => `${k} x${v}`);
+    const drawnCounts = Object.entries(rmem.cardsDrawnCounts || {}).map(([k, v]) => `${k} x${v}`);
+    const cardMemLines = [
+      `Wave Played (${mem.totalCardsPlayed || 0}): ${(mem.playedHistory || []).slice(-8).map((x) => `${x.actor}:${x.cardName}`).join(", ") || "none"}`,
+      `Wave Drawn (${mem.totalCardsDrawn || 0}): ${(mem.drawnHistory || []).slice(-10).join(", ") || "none"}`,
+      `Run Played: ${playedCounts.slice(0, 10).join(", ") || "none"}`,
+      `Run Drawn: ${drawnCounts.slice(0, 10).join(", ") || "none"}`
+    ];
+    addMemCard("Cards Played & Drawn", cardMemLines);
+
+    const healLines = [...(mem.healEvents || []), ...(rmem.supportHistory || []).slice(-8)]
+      .reverse()
+      .slice(0, 12)
+      .map((h) => `${h.healer} -> ${h.ally} [${(h.targetSide || "ally").toUpperCase()}] +${h.amount || 0} ${h.kind || "HP"} (${h.card})`);
+    addMemCard("Heals & Block Given (HP/BLK)", healLines);
+
+    const beefLines = [
+      ...(mem.beefPairs || []).map((b) => `BEEF: ${b.aName} <-> ${b.bName}`),
+      ...(mem.enemyActions || []).slice(-8).reverse().map((a) => `${a.enemyName}: ${a.action}${a.targetName ? ` -> ${a.targetName}` : ""}`)
+    ];
+    addMemCard("Enemy Beefs & Actions", beefLines);
+
+    memBox.appendChild(memGrid);
+
+    const customRow = document.createElement("div");
+    customRow.className = "dev-d-row";
+
+    const tgtSel = document.createElement("select");
+    tgtSel.className = "dev-d-select";
+    const allOpt = document.createElement("option");
+    allOpt.value = "all";
+    allOpt.textContent = "Target: ALL Enemies";
+    tgtSel.appendChild(allOpt);
+    state.enemies.forEach((en, i) => {
+      const tmpl = ENEMY_TYPES[en.typeId] || {};
+      const o = document.createElement("option");
+      o.value = String(i);
+      o.textContent = `#${i + 1} ${tmpl.name || en.typeId}`;
+      if (accountState.devDlgTarget === String(i)) o.selected = true;
+      tgtSel.appendChild(o);
+    });
+    tgtSel.onchange = () => { accountState.devDlgTarget = tgtSel.value; };
+    customRow.appendChild(tgtSel);
+
+    const applyCustomLine = (rawText) => {
+      const targets =
+        accountState.devDlgTarget === "all"
+          ? livingEnemies()
+          : [state.enemies[Number(accountState.devDlgTarget)]].filter(Boolean);
+      targets.forEach((en) => {
+        const ctx = getDialogueCtx(p, en);
+        if (typeof setEnemyRawDialog === "function") setEnemyRawDialog(en, rawText, true, true, ctx);
+        else {
+          en.dialog = formatDialogueLine(rawText, ctx);
+          if (typeof updateEnemyDialogDom === "function") updateEnemyDialogDom(en);
+        }
+      });
+      syncOnline();
+      showDevToast("Updated enemy dialog!");
+    };
+
+    const cInp = document.createElement("input");
+    cInp.className = "dev-d-search";
+    cInp.placeholder = "type ANY custom dialog ({player}, {ally}, {b} supported)...";
+    customRow.appendChild(cInp);
+    customRow.appendChild(makeBtn("Set Custom", "db-purple", () => {
+      if (!cInp.value.trim()) return;
+      applyCustomLine(cInp.value.trim());
+    }));
+    customRow.appendChild(makeBtn("Trigger Beef", "db-gold", () => {
+      if (typeof tryTriggerEnemyBeef === "function" && tryTriggerEnemyBeef(true)) {
+        syncOnline();
+        showDevToast("Triggered enemy beef!");
+      } else {
+        showDevToast("Need 2+ living enemies!");
+      }
+    }));
+    memBox.appendChild(customRow);
+    body.appendChild(memBox);
+
+    const catalog = typeof getAllDialogueCatalog === "function" ? getAllDialogueCatalog() : {};
+    const catKeys = Object.keys(catalog);
+    if (!catalog[accountState.devDlgCat] && catKeys.length > 0) accountState.devDlgCat = catKeys[0];
+
+    const browseBox = makeCardBox("All Dialogue Lines (Click any line to make enemy say it!)");
+    const bBar = document.createElement("div");
+    bBar.className = "dev-d-row";
+
+    const catSel = document.createElement("select");
+    catSel.className = "dev-d-select";
+    catKeys.forEach((ck) => {
+      const o = document.createElement("option");
+      o.value = ck;
+      o.textContent = `${ck} (${catalog[ck].length})`;
+      if (accountState.devDlgCat === ck) o.selected = true;
+      catSel.appendChild(o);
+    });
+    catSel.onchange = () => {
+      accountState.devDlgCat = catSel.value;
+      showDevModal("dialogue");
+    };
+    bBar.appendChild(catSel);
+
+    const dSearch = document.createElement("input");
+    dSearch.className = "dev-d-search";
+    dSearch.placeholder = "filter dialogue...";
+    dSearch.value = accountState.devDlgFilter || "";
+    bBar.appendChild(dSearch);
+    browseBox.appendChild(bBar);
+
+    const dList = document.createElement("div");
+    dList.className = "dev-dlg-list";
+    browseBox.appendChild(dList);
+    body.appendChild(browseBox);
+
+    const fillDlg = () => {
+      const q = (dSearch.value || "").trim().toLowerCase();
+      accountState.devDlgFilter = dSearch.value;
+      dList.innerHTML = "";
+      const items = catalog[accountState.devDlgCat] || [];
+      items
+        .filter((it) => !q || it.line.toLowerCase().includes(q) || it.tag.toLowerCase().includes(q))
+        .forEach((it) => {
+          const row = document.createElement("button");
+          row.className = "dev-dlg-item";
+          row.innerHTML = `<span class="dev-dlg-tag">${it.tag}</span><span class="dev-dlg-txt">"${it.line}"</span>`;
+          row.onclick = () => applyCustomLine(it.line);
+          dList.appendChild(row);
+        });
+    };
+    dSearch.oninput = fillDlg;
+    fillDlg();
   } else {
-    const progSec = makeSection("Progress");
+    const progBox = makeCardBox("Run Progress");
     const pRow = document.createElement("div");
-    pRow.className = "dev-row";
-    pRow.appendChild(makeLiveNum("Wave", state.wave, 1, 999, (v) => { state.wave = v; devCommit(false); }).wrap);
-    pRow.appendChild(makeLiveNum("FightsWon", state.fightsWon, 0, 999, (v) => { state.fightsWon = v; devCommit(false); }).wrap);
+    pRow.className = "dev-d-row";
+    pRow.appendChild(makeNumField("Wave", state.wave, 1, Infinity, (v) => { state.wave = v; devCommit(false); }));
+    pRow.appendChild(makeNumField("FightsWon", state.fightsWon, 0, Infinity, (v) => { state.fightsWon = v; devCommit(false); }));
     const ntSel = document.createElement("select");
-    ntSel.className = "dev-select";
+    ntSel.className = "dev-d-select";
     ["fight", "elite", "boss"].forEach((nt) => {
       const o = document.createElement("option");
       o.value = nt;
-      o.textContent = nt;
+      o.textContent = `Node: ${nt}`;
       if (state.nodeType === nt) o.selected = true;
       ntSel.appendChild(o);
     });
     ntSel.onchange = () => { state.nodeType = ntSel.value; devCommit(false); };
     pRow.appendChild(ntSel);
-    progSec.appendChild(pRow);
-    panel.appendChild(progSec);
+    progBox.appendChild(pRow);
+    body.appendChild(progBox);
 
     const clearAllPending = () => {
+      if (typeof hideTitleScreen === "function") hideTitleScreen();
       state.pendingClassPick = null;
       state.pendingTape = null;
       state.pendingAllyPick = null;
+      state.pendingSupportPick = null;
+      state.pendingSurrender = null;
       state.pendingRelicPick = null;
       state.pendingReward = null;
       state.pendingPath = null;
       state.pendingShop = null;
       state.pendingCampfire = null;
       state.pendingEvent = null;
+      state.pendingVictory = null;
       state.gameOver = null;
       closeModal();
+      if (typeof closeMapOverlay === "function") closeMapOverlay();
+      closeDevModal();
     };
 
-    const sceneSec = makeSection("Jump to Scene");
+    const scBox = makeCardBox("Jump to Scene");
     const sRow = document.createElement("div");
-    sRow.className = "dev-row";
+    sRow.className = "dev-chip-grid";
     [
-      { label: "Class Picker", cls: "", fn: () => { clearAllPending(); state.pendingClassPick = { donePlayers: {} }; syncOnline(); render(); syncModalsFromState(); } },
-      { label: "Fight", cls: "dev-btn-green", fn: () => { clearAllPending(); startBattle(state.wave, "fight"); } },
-      { label: "Elite Fight", cls: "dev-btn-green", fn: () => { clearAllPending(); startBattle(state.wave, "elite"); } },
-      { label: "Boss Fight", cls: "dev-btn-red", fn: () => { clearAllPending(); startBattle(state.wave, "boss"); } },
-      { label: "Stage Map", cls: "dev-btn-blue", fn: () => { clearAllPending(); openPathChoices(); } },
-      { label: "Merchant Shop", cls: "dev-btn-blue", fn: () => { clearAllPending(); openShopNode(); } },
-      { label: "Campfire", cls: "dev-btn-blue", fn: () => { clearAllPending(); openCampfireNode(); } },
-      { label: "Relic Draft", cls: "", fn: () => { clearAllPending(); startRelicQueue(0, false); } },
-      { label: "Boss Relic Draft", cls: "", fn: () => { clearAllPending(); startRelicQueue(0, true); } },
-      { label: "Card Reward", cls: "", fn: () => { clearAllPending(); startRewardQueue(0); } },
-      { label: "Game Over", cls: "dev-btn-red", fn: () => { clearAllPending(); state.gameOver = { title: "dev game over", subtitle: `wave ${state.wave}` }; syncOnline(); render(); syncModalsFromState(); } }
+      { label: "Title Screen", cls: "db-muted", fn: () => { clearAllPending(); showTitleScreen(); } },
+      { label: "Class Picker", cls: "db-purple", fn: () => { clearAllPending(); state.pendingClassPick = { donePlayers: {} }; syncOnline(); render(); syncModalsFromState(); } },
+      { label: "Fight", cls: "db-green", fn: () => { clearAllPending(); startBattle(state.wave, "fight"); } },
+      { label: "Elite Fight", cls: "db-gold", fn: () => { clearAllPending(); startBattle(state.wave, "elite"); } },
+      { label: "Boss Fight", cls: "db-red", fn: () => { clearAllPending(); startBattle(state.wave, "boss"); } },
+      { label: "Stage Map", cls: "db-blue", fn: () => { clearAllPending(); openPathChoices(); } },
+      { label: "Merchant Shop", cls: "db-blue", fn: () => { clearAllPending(); openShopNode(); } },
+      { label: "Campfire", cls: "db-blue", fn: () => { clearAllPending(); openCampfireNode(); } },
+      { label: "Relic Draft", cls: "db-gold", fn: () => { clearAllPending(); startRelicQueue(0, false); } },
+      { label: "Boss Relic Draft", cls: "db-gold", fn: () => { clearAllPending(); startRelicQueue(0, true); } },
+      { label: "Card Reward", cls: "db-gold", fn: () => { clearAllPending(); startRewardQueue(0); } },
+      { label: "Game Over", cls: "db-red", fn: () => { clearAllPending(); state.gameOver = { title: "dev game over", subtitle: `wave ${state.wave}` }; syncOnline(); render(); syncModalsFromState(); } }
     ].forEach((b) => sRow.appendChild(makeBtn(b.label, b.cls, b.fn)));
-    sceneSec.appendChild(sRow);
-    panel.appendChild(sceneSec);
+    scBox.appendChild(sRow);
+    body.appendChild(scBox);
 
-    const evSec = makeSection("Mystery Events");
+    const evBox = makeCardBox("Mystery Events");
     const evRow = document.createElement("div");
-    evRow.className = "dev-row";
+    evRow.className = "dev-chip-grid";
     MYSTERY_EVENTS.forEach((ev) => {
-      evRow.appendChild(makeBtn(ev.title, "dev-btn-muted", () => {
+      const eb = makeBtn(ev.title, "db-muted", () => {
         clearAllPending();
-        state.pendingEvent = { eventId: ev.id, results: {}, donePlayers: {} };
+        const triviaIdx = ev.id === "cash_cab" ? Math.floor(Math.random() * GOOF_TRIVIA_BANK.length) : 0;
+        const briefcases = ev.id === "briefcase_deal" ? shuffle(["jackpot", "cash", "goose"]) : null;
+        state.pendingEvent = { eventId: ev.id, triviaIdx, briefcases, results: {}, donePlayers: {} };
         syncOnline();
         render();
         syncModalsFromState();
-      }));
+      });
+      attachDevTip(eb, ev.title, ev.text);
+      evRow.appendChild(eb);
     });
-    evSec.appendChild(evRow);
-    panel.appendChild(evSec);
+    evBox.appendChild(evRow);
+    body.appendChild(evBox);
   }
 
-  els.modalCustom.appendChild(panel);
-
-  const closeBtn = document.createElement("button");
-  closeBtn.className = "modal-btn";
-  closeBtn.textContent = "close";
-  closeBtn.onclick = closeModal;
-  els.modalActions.appendChild(closeBtn);
-  els.modalOverlay.classList.remove("hidden");
+  overlay.classList.remove("hidden");
 }

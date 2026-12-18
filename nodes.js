@@ -1,3 +1,280 @@
+function hideTitleScreen() {
+  state.onTitleScreen = false;
+  if (els.titleScreen) els.titleScreen.classList.add("hidden");
+}
+
+function showTitleScreen() {
+  state.onTitleScreen = true;
+  if (!els.titleScreen) return;
+  if (typeof applyArenaTheme === "function") applyArenaTheme();
+
+  const actions = document.getElementById("title-actions");
+  if (!actions) return;
+  actions.innerHTML = "";
+
+  const store = typeof getLocalSlotsStore === "function" ? getLocalSlotsStore() : null;
+  const activeSid = (typeof accountState !== "undefined" && accountState.activeSlot) || "1";
+  const activeSave = store && store.slots ? store.slots[activeSid] : null;
+  const canResume = Boolean(
+    activeSave &&
+      activeSave.snapshot &&
+      !activeSave.snapshot.gameOver &&
+      !activeSave.snapshot.pendingClassPick
+  );
+
+  if (canResume) {
+    const cls = CLASS_LIBRARY[activeSave.classId || "goofball"];
+    const pCount = activeSave.snapshot.players.length;
+    const isCoopSave = Boolean(activeSave.isMultiplayer || activeSave.isOnline || pCount > 1);
+    const contBtn = document.createElement("button");
+    contBtn.className = "modal-btn modal-btn-green title-big-btn";
+    contBtn.textContent = isCoopSave
+      ? `HOST SAVED CO-OP SLOT ${activeSid} (W${activeSave.wave || 1} • ${pCount}P)`
+      : `CONTINUE SLOT ${activeSid} (W${activeSave.wave || 1} • ${cls ? cls.name : "Goofball"})`;
+    contBtn.onclick = () => {
+      playSfx("card", false);
+      if (isCoopSave && typeof hostResumeSaveRoom === "function") {
+        hideTitleScreen();
+        hostResumeSaveRoom(activeSave, activeSid);
+      } else {
+        hideTitleScreen();
+        restoreRunFromPayload(activeSave, null);
+      }
+    };
+    actions.appendChild(contBtn);
+  }
+
+  const playBtn = document.createElement("button");
+  playBtn.className = `modal-btn ${canResume ? "" : "modal-btn-green "}title-big-btn`;
+  playBtn.textContent = canResume ? "NEW SOLO RUN" : "PLAY SOLO";
+  playBtn.onclick = () => {
+    playSfx("card", false);
+    hideTitleScreen();
+    startNewRun();
+  };
+  actions.appendChild(playBtn);
+
+  const row = document.createElement("div");
+  row.className = "title-sub-row";
+
+  const onlineBtn = document.createElement("button");
+  onlineBtn.className = "modal-btn modal-btn-blue";
+  onlineBtn.textContent = "ONLINE CO-OP";
+  onlineBtn.onclick = () => {
+    playSfx("card", false);
+    net.statusMsg = "";
+    showOnlineModal();
+  };
+  row.appendChild(onlineBtn);
+
+  const dexBtn = document.createElement("button");
+  dexBtn.className = "modal-btn";
+  dexBtn.textContent = "GOOFDEX";
+  dexBtn.onclick = () => {
+    playSfx("card", false);
+    showGoofdexModal("cards");
+  };
+  row.appendChild(dexBtn);
+
+  const setBtn = document.createElement("button");
+  setBtn.className = "modal-btn";
+  setBtn.textContent = "SETTINGS / SAVES";
+  setBtn.onclick = () => {
+    playSfx("card", false);
+    accountState.statusMsg = "";
+    showSettingsModal("general");
+  };
+  row.appendChild(setBtn);
+
+  actions.appendChild(row);
+  els.titleScreen.classList.remove("hidden");
+}
+
+let dexCardRarity = "all";
+
+function showGoofdexModal(tab = "cards") {
+  state.modalMode = "viewer";
+  els.modalTitle.textContent = "GOOFDEX";
+  els.modalSubtitle.textContent = "cards, enemies, relics & classes";
+  els.modalCustom.innerHTML = "";
+  els.modalCards.innerHTML = "";
+  els.modalActions.innerHTML = "";
+
+  const tabs = document.createElement("div");
+  tabs.className = "tab-bar";
+  [
+    { id: "cards", label: `Cards (${Object.keys(CARD_LIBRARY).length})` },
+    { id: "enemies", label: `Enemies (${Object.keys(ENEMY_TYPES).length})` },
+    { id: "relics", label: `Relics (${Object.keys(RELIC_LIBRARY).length})` },
+    { id: "classes", label: `Classes (${Object.keys(CLASS_LIBRARY).length})` }
+  ].forEach((t) => {
+    const b = document.createElement("button");
+    b.className = `tab-btn${tab === t.id ? " active" : ""}`;
+    b.textContent = t.label;
+    b.onclick = () => showGoofdexModal(t.id);
+    tabs.appendChild(b);
+  });
+  els.modalCustom.appendChild(tabs);
+
+  if (tab === "cards") {
+    const p = viewedPlayer() || createPlayer("P1");
+    const filterBar = document.createElement("div");
+    filterBar.className = "dex-filter-bar";
+    ["all", "common", "uncommon", "rare", "curse", "special"].forEach((r) => {
+      const fb = document.createElement("button");
+      fb.className = `dev-mini-btn${dexCardRarity === r ? "" : " dev-btn-muted"}`;
+      fb.textContent = r.toUpperCase();
+      fb.onclick = () => {
+        dexCardRarity = r;
+        showGoofdexModal("cards");
+      };
+      filterBar.appendChild(fb);
+    });
+    els.modalCustom.appendChild(filterBar);
+
+    const grid = document.createElement("div");
+    grid.className = "dex-grid";
+
+    const rarRank = { common: 0, uncommon: 1, rare: 2, special: 3, curse: 4 };
+    Object.values(CARD_LIBRARY)
+      .filter((c) => dexCardRarity === "all" || c.rarity === dexCardRarity)
+      .sort((a, b) => {
+        const ra = rarRank[a.rarity] !== undefined ? rarRank[a.rarity] : 9;
+        const rb = rarRank[b.rarity] !== undefined ? rarRank[b.rarity] : 9;
+        if (ra !== rb) return ra - rb;
+        return a.name.localeCompare(b.name);
+      })
+      .forEach((def) => {
+        const cardObj = makeCard(def.id, 1);
+        const box = document.createElement("div");
+        box.className = `dex-item${def.rarity === "rare" ? " dex-boss" : def.curse ? " dex-curse" : ""}`;
+
+        const thumb = document.createElement("div");
+        thumb.className = "dex-thumb";
+        thumb.textContent = def.fallbackEmoji || "🃏";
+
+        const imgPath = def.getImage ? def.getImage(p) : def.image;
+        if (imgPath) {
+          loadArt(imgPath, (url) => {
+            thumb.innerHTML = `<img src="${url}" loading="lazy" alt="${def.name}" />`;
+          });
+        }
+
+        const badgeTxt = def.power ? "POWER" : def.curse ? "CURSE" : def.rarity.toUpperCase();
+        const info = document.createElement("div");
+        info.className = "dex-info";
+        info.innerHTML = `<strong>${def.name} <span class="dex-badge rar-${def.rarity}">${badgeTxt}</span></strong>
+          <div class="dex-sub">Cost: ${def.cost} NRG</div>
+          <div class="dex-desc">${getCardDesc(cardObj, p, true, false)}</div>`;
+
+        box.appendChild(thumb);
+        box.appendChild(info);
+        grid.appendChild(box);
+      });
+
+    els.modalCustom.appendChild(grid);
+  } else if (tab === "enemies") {
+    const grid = document.createElement("div");
+    grid.className = "dex-grid";
+    Object.values(ENEMY_TYPES)
+      .sort((a, b) => {
+        const ta = a.bossOnly ? 99 : a.tier || 1;
+        const tb = b.bossOnly ? 99 : b.tier || 1;
+        if (ta !== tb) return ta - tb;
+        return (a.name || a.id).localeCompare(b.name || b.id);
+      })
+      .forEach((et) => {
+        const box = document.createElement("div");
+        box.className = `dex-item${et.bossOnly ? " dex-boss" : ""}`;
+        const thumb = document.createElement("div");
+        thumb.className = "dex-thumb";
+        thumb.textContent = et.emoji || "💀";
+        loadArt(
+          et.image,
+          (url) => {
+            thumb.innerHTML = `<img src="${url}" loading="lazy" alt="${et.name || et.id}" />`;
+          },
+          false,
+          () => {
+            if (et.fallbackImage) {
+              loadArt(et.fallbackImage, (url) => {
+                thumb.innerHTML = `<img src="${url}" loading="lazy" alt="${et.name || et.id}" />`;
+              });
+            }
+          }
+        );
+        const tierTxt = et.bossOnly ? "BOSS" : `TIER ${et.tier}`;
+        const info = document.createElement("div");
+        info.className = "dex-info";
+        info.innerHTML = `<strong>${et.name || et.id} <span class="dex-badge">${tierTxt}</span></strong>
+          <div class="dex-sub">Base HP: ${et.maxHp}${et.startBlock ? ` • Start BLK: ${et.startBlock}` : ""}</div>
+          <div class="dex-desc">${et.trait}</div>`;
+        box.appendChild(thumb);
+        box.appendChild(info);
+        grid.appendChild(box);
+      });
+    els.modalCustom.appendChild(grid);
+  } else if (tab === "relics") {
+    const grid = document.createElement("div");
+    grid.className = "dex-grid";
+    const canSeeDev = typeof isErrorDev === "function" && isErrorDev();
+    Object.values(RELIC_LIBRARY)
+      .filter((r) => !r.devOnly || canSeeDev)
+      .sort((a, b) => {
+        const ra = a.devOnly ? 2 : a.boss ? 1 : 0;
+        const rb = b.devOnly ? 2 : b.boss ? 1 : 0;
+        if (ra !== rb) return ra - rb;
+        return a.name.localeCompare(b.name);
+      })
+      .forEach((r) => {
+        const box = document.createElement("div");
+        box.className = `dex-item${r.devOnly ? " dex-dev" : r.boss ? " dex-boss" : ""}`;
+        const tag = r.devOnly ? ' <span class="dex-badge">DEV</span>' : r.boss ? ' <span class="dex-badge">BOSS</span>' : "";
+        box.innerHTML = `<div class="dex-info">
+          <strong>${r.name}${tag}</strong>
+          <div class="dex-desc">${r.desc}</div>
+        </div>`;
+        grid.appendChild(box);
+      });
+    els.modalCustom.appendChild(grid);
+  } else {
+    const grid = document.createElement("div");
+    grid.className = "dex-grid";
+    Object.values(CLASS_LIBRARY)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .forEach((cls) => {
+        const box = document.createElement("div");
+        box.className = "dex-item dex-class-item";
+        const thumb = document.createElement("div");
+        thumb.className = "dex-thumb dex-class-thumb";
+        thumb.textContent = cls.emoji || "🤪";
+        if (cls.portrait) {
+          loadArt(cls.portrait, (url) => {
+            thumb.innerHTML = `<img src="${url}" alt="${cls.name}" />`;
+          });
+        }
+        const info = document.createElement("div");
+        info.className = "dex-info";
+        info.innerHTML = `<strong>${cls.name}</strong>
+          <div class="dex-sub">${cls.hp} HP • ${cls.bux} le coin • ${cls.bullets} bullet${cls.bullets === 1 ? "" : "s"}</div>
+          <div class="dex-passive-line"><strong>${cls.passiveName}:</strong> ${cls.passiveDesc}</div>
+          <div class="dex-desc">${cls.desc}</div>
+          ${cls.debuff ? `<div class="dex-debuff-line">${cls.debuff}</div>` : ""}`;
+        box.appendChild(thumb);
+        box.appendChild(info);
+        grid.appendChild(box);
+      });
+    els.modalCustom.appendChild(grid);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "modal-btn";
+  closeBtn.textContent = "close";
+  closeBtn.onclick = closeModal;
+  els.modalActions.appendChild(closeBtn);
+  els.modalOverlay.classList.remove("hidden");
+}
+
 function applyClassChoice(playerIdx, classId) {
   if (!state.pendingClassPick || state.pendingClassPick.donePlayers[playerIdx]) return;
   const p = state.players[playerIdx];
@@ -40,6 +317,7 @@ function checkClassPickComplete() {
 }
 
 function showClassPickModal() {
+  hideTitleScreen();
   if (state.modalMode && state.modalMode !== "viewer") {
     closeModal();
   }
@@ -51,7 +329,7 @@ function showClassPickModal() {
   const titleBar = document.createElement("div");
   titleBar.className = "arena-title-bar";
   titleBar.innerHTML = `<h2>choose your goofball</h2><p>${
-    isDone ? "waiting for teammates to pick..." : "pick a starting loadout for this run"
+    isDone ? "waiting for teammates to pick..." : "each class has a unique passive & starting loadout"
   }</p>`;
   els.arenaNode.appendChild(titleBar);
 
@@ -71,13 +349,28 @@ function showClassPickModal() {
       : "Relic: None";
     const debuffHtml = cls.debuff ? `<div class="class-debuff">${cls.debuff}</div>` : "";
 
-    card.innerHTML = `
+    const faceWrap = document.createElement("div");
+    faceWrap.className = "class-emoji";
+    faceWrap.textContent = cls.emoji || "🤪";
+    if (cls.portrait) {
+      loadArt(cls.portrait, (url) => {
+        faceWrap.innerHTML = `<img src="${url}" class="class-portrait-img" alt="${cls.name}" />`;
+      });
+    }
+
+    card.appendChild(faceWrap);
+
+    const body = document.createElement("div");
+    body.className = "class-card-body";
+    body.innerHTML = `
       <h3>${cls.name}</h3>
       <div class="class-stats">${cls.hp} HP • ${cls.bux} le coin • ${cls.bullets} bullet${cls.bullets === 1 ? "" : "s"}</div>
+      <div class="class-passive"><strong>${cls.passiveName}:</strong> ${cls.passiveDesc}</div>
       <div class="class-desc">${cls.desc}</div>
       ${debuffHtml}
       <div class="class-stats">${relicText}</div>
     `;
+    card.appendChild(body);
 
     card.onclick = () => {
       if (net.mode === "client") {
@@ -108,7 +401,7 @@ function showClassPickModal() {
 
 function giveRandomRelic(p, includeBoss = false) {
   const pool = Object.values(RELIC_LIBRARY).filter(
-    (r) => (!r.boss || includeBoss) && !hasRelic(p, r.id)
+    (r) => !r.devOnly && (!r.boss || includeBoss) && !hasRelic(p, r.id)
   );
   if (pool.length === 0) return null;
   const pick = randomFrom(pool);
@@ -118,15 +411,20 @@ function giveRandomRelic(p, includeBoss = false) {
 
 function rollRelicChoices(p, isBoss) {
   let pool = Object.values(RELIC_LIBRARY).filter(
-    (r) => (isBoss ? r.boss : !r.boss) && !hasRelic(p, r.id)
+    (r) => !r.devOnly && (isBoss ? r.boss : !r.boss) && !hasRelic(p, r.id)
   );
   if (pool.length === 0) {
-    pool = Object.values(RELIC_LIBRARY).filter((r) => !hasRelic(p, r.id));
+    pool = Object.values(RELIC_LIBRARY).filter((r) => !r.devOnly && !hasRelic(p, r.id));
   }
   return shuffle(pool).slice(0, 3).map((r) => r.id);
 }
 
 function startRelicQueue(startIdx, isBoss) {
+  state.busy = false;
+  if (els.effectBanner) {
+    if (typeof bannerTimeoutTimer !== "undefined") clearTimeout(bannerTimeoutTimer);
+    els.effectBanner.classList.add("hidden");
+  }
   let idx = startIdx;
   while (
     idx < state.players.length &&
@@ -244,6 +542,11 @@ function rollRewardChoices(nodeType) {
 }
 
 function startRewardQueue(startIdx) {
+  state.busy = false;
+  if (els.effectBanner) {
+    if (typeof bannerTimeoutTimer !== "undefined") clearTimeout(bannerTimeoutTimer);
+    els.effectBanner.classList.add("hidden");
+  }
   let idx = startIdx;
   while (
     idx < state.players.length &&
@@ -265,6 +568,53 @@ function startRewardQueue(startIdx) {
   syncOnline();
   render();
   syncModalsFromState();
+}
+
+function showVictoryModal() {
+  state.modalMode = "victory";
+  playSfx("win", false);
+  els.modalTitle.textContent = "YOU BEAT GOOFDECK!!";
+  els.modalSubtitle.textContent = "u survived the carpark, the food court, AND the tax office.";
+  els.modalCustom.innerHTML = "";
+  els.modalCards.innerHTML = "";
+  els.modalActions.innerHTML = "";
+
+  const box = document.createElement("div");
+  box.className = "victory-box";
+  box.innerHTML = `
+    <div class="victory-trophy">🏆</div>
+    <p>All 3 Acts cleared! Keep pushing into <strong>ENDLESS FEVER DREAM</strong> or start a fresh run.</p>
+  `;
+  els.modalCustom.appendChild(box);
+
+  if (net.mode === "client") {
+    const waitMsg = document.createElement("div");
+    waitMsg.className = "empty-pile-msg";
+    waitMsg.textContent = "waiting for host to pick Endless or New Run...";
+    els.modalCustom.appendChild(waitMsg);
+  } else {
+    const endlessBtn = document.createElement("button");
+    endlessBtn.className = "modal-btn modal-btn-green";
+    endlessBtn.textContent = "CONTINUE INTO ENDLESS";
+    endlessBtn.onclick = () => {
+      state.endlessMode = true;
+      state.pendingVictory = null;
+      closeModal();
+      openPathChoices();
+    };
+    els.modalActions.appendChild(endlessBtn);
+
+    const newBtn = document.createElement("button");
+    newBtn.className = "modal-btn";
+    newBtn.textContent = "NEW RUN";
+    newBtn.onclick = () => {
+      state.pendingVictory = null;
+      startNewRun();
+    };
+    els.modalActions.appendChild(newBtn);
+  }
+
+  els.modalOverlay.classList.remove("hidden");
 }
 
 function applyRewardChoice(playerIdx, cardId) {
@@ -337,7 +687,7 @@ function showRewardModal(p, choices, canPick) {
 
     const rarTag = document.createElement("div");
     rarTag.className = `rarity-tag rar-${def.rarity}`;
-    rarTag.textContent = def.rarity.toUpperCase();
+    rarTag.textContent = def.power ? "POWER" : def.rarity.toUpperCase();
 
     const plus = lvl > 1 ? ` +${lvl - 1}` : "";
     const caption = document.createElement("div");
@@ -370,101 +720,68 @@ function showRewardModal(p, choices, canPick) {
   renderRemoteHovers();
 }
 
+const MAP_NODE_META = {
+  fight: {
+    title: "FIGHT",
+    image: "webp/map_fight.webp",
+    cls: "mn-fight"
+  },
+  elite: {
+    title: "ELITE",
+    image: "webp/map_elite.webp",
+    cls: "mn-elite"
+  },
+  boss: {
+    title: "BOSS",
+    image: "webp/map_boss.webp",
+    cls: "mn-boss"
+  },
+  shop: {
+    title: "SHOP",
+    image: "webp/map_shop.webp",
+    cls: "mn-shop"
+  },
+  campfire: {
+    title: "CAMP",
+    image: "webp/map_campfire.webp",
+    cls: "mn-campfire"
+  },
+  event: {
+    title: "MYSTERY",
+    image: "webp/map_event.webp",
+    cls: "mn-event"
+  }
+};
+
+function getMapNodeArt(node) {
+  const meta = MAP_NODE_META[node.type] || MAP_NODE_META.event;
+  return node.image || meta.image;
+}
+
 function makeMapNode(type, col, idx) {
-  const ny = Math.round((Math.random() - 0.5) * 18);
-  if (type === "fight") {
-    return {
-      id: `${col}-${idx}`,
-      type: "fight",
-      title: "fight",
-      ny,
-      image: randomFrom([
-        "images/enemy_burglar.png",
-        "images/enemy_racoon.png",
-        "images/enemy_drunkguy.png",
-        "images/enemy_goose.png",
-        "images/enemy_pigeon.png"
-      ]),
-      fallbackImage: null,
-      fallbackText: "FIGHT",
-      next: []
-    };
-  }
-  if (type === "elite") {
-    return {
-      id: `${col}-${idx}`,
-      type: "elite",
-      title: "ELITE",
-      ny,
-      image: randomFrom([
-        "images/enemy_taxauditor.png",
-        "images/enemy_karen.png",
-        "images/enemy_floridaman.png"
-      ]),
-      fallbackImage: null,
-      fallbackText: "ELITE",
-      next: []
-    };
-  }
-  if (type === "boss") {
-    return {
-      id: `${col}-${idx}`,
-      type: "boss",
-      title: "BOSS",
-      ny: 0,
-      image: randomFrom([
-        "images/enemy_mallcop.png",
-        "images/enemy_karen.png",
-        "images/enemy_floridaman.png"
-      ]),
-      fallbackImage: null,
-      fallbackText: "BOSS",
-      next: []
-    };
-  }
-  if (type === "shop") {
-    return {
-      id: `${col}-${idx}`,
-      type: "shop",
-      title: "shop",
-      ny,
-      image: "images/shop.png",
-      fallbackImage: "images/merchant.png",
-      fallbackText: "SHOP",
-      next: []
-    };
-  }
-  if (type === "campfire") {
-    return {
-      id: `${col}-${idx}`,
-      type: "campfire",
-      title: "campfire",
-      ny,
-      image: "images/campfire.png",
-      fallbackImage: null,
-      fallbackText: "REST",
-      next: []
-    };
-  }
+  const ny = Math.round((Math.random() - 0.5) * 10);
+  const meta = MAP_NODE_META[type] || MAP_NODE_META.event;
   return {
     id: `${col}-${idx}`,
-    type: "event",
-    title: "mystery",
+    type,
+    title: meta.title,
     ny,
-    image: "images/event.png",
-    fallbackImage: "images/card_blank.png",
-    fallbackText: "?",
+    image: meta.image,
     next: []
   };
 }
 
-function getNodeTooltipText(type) {
-  if (type === "fight") return "fight enemies for cards, le coin & +8 hp";
+function getNodeTooltipText(type, waveNum = 1) {
+  if (type === "fight") return "street fight: cards, le coin & +8 hp";
   if (type === "elite") return "ELITE: tough fight + RELIC CHOICE & big le coin!";
-  if (type === "boss") return "BOSS: stage boss + BOSS RELIC CHOICE!";
-  if (type === "shop") return "merchant: spend le coin on cards, relics, heals, upgrades or trashing";
-  if (type === "campfire") return "campfire: heal 40%, upgrade a card, trash a card, or revive an ally";
-  return "mystery event: random street encounter with choices";
+  if (type === "boss") {
+    const act = getActInfo(waveNum).act;
+    const bossName = act === 1 ? "THE MEGA GOOSE" : act === 2 ? "THE FINAL MANAGER" : act === 3 ? "SUPREME TAX AUDITOR" : "ENDLESS BOSS";
+    return `ACT ${act} BOSS (${bossName}): BOSS RELIC CHOICE!`;
+  }
+  if (type === "shop") return "coles merchant: buy cards, relics, heals, upgrades or trash cards";
+  if (type === "campfire") return "campfire: heal 40%, upgrade a card, trash a card, or revive ally";
+  return "mystery event: random sketchy street encounter";
 }
 
 function pickDistinctRowTypes(pool, count) {
@@ -576,6 +893,15 @@ function getClickableMapNodeIds(map) {
 }
 
 function openPathChoices() {
+  hideTitleScreen();
+  if (state.wave >= 21 && state.stageMap && state.stageMap.currentCol >= 6 && !state.endlessMode && !state.pendingVictory) {
+    state.pendingVictory = true;
+    syncOnline();
+    render();
+    syncModalsFromState();
+    return;
+  }
+
   if (!state.stageMap || state.wave === 1 || state.stageMap.currentCol >= 6) {
     if (!state.stageMap || state.wave === 1) {
       state.stageMap = generateStageMap(1);
@@ -685,33 +1011,7 @@ function enterNode(waveNum, type) {
   if (typeof autoSaveRun === "function") autoSaveRun(true);
 }
 
-function loadMapIcon(container, primaryUrl, fallbackUrl, fallbackText) {
-  container.textContent = fallbackText;
-  if (!primaryUrl) return;
-  loadArt(
-    primaryUrl,
-    (url) => {
-      container.textContent = "";
-      const img = document.createElement("img");
-      img.src = url;
-      img.alt = fallbackText;
-      container.appendChild(img);
-    },
-    false,
-    () => {
-      if (!fallbackUrl || container.querySelector("img")) return;
-      loadArt(fallbackUrl, (url) => {
-        container.textContent = "";
-        const img = document.createElement("img");
-        img.src = url;
-        img.alt = fallbackText;
-        container.appendChild(img);
-      });
-    }
-  );
-}
-
-function drawMapLines(mapBody, svgEl, map) {
+function drawMapLines(mapBody, svgEl, map, clickable = []) {
   if (!mapBody.isConnected) return;
   const bodyRect = mapBody.getBoundingClientRect();
   const w = Math.max(mapBody.scrollWidth, bodyRect.width);
@@ -719,6 +1019,11 @@ function drawMapLines(mapBody, svgEl, map) {
   svgEl.setAttribute("width", String(w));
   svgEl.setAttribute("height", String(h));
   svgEl.innerHTML = "";
+
+  const currentId =
+    map.currentCol >= 0 && map.cols[map.currentCol] && map.cols[map.currentCol][map.currentIdx]
+      ? map.cols[map.currentCol][map.currentIdx].id
+      : null;
 
   for (let c = 0; c < map.cols.length - 1; c++) {
     map.cols[c].forEach((node) => {
@@ -737,15 +1042,32 @@ function drawMapLines(mapBody, svgEl, map) {
         const y2 = rB.top - bodyRect.top + rB.height / 2;
 
         const bothVisited = map.visited.includes(node.id) && map.visited.includes(targetId);
-        const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-        line.setAttribute("x1", String(x1));
-        line.setAttribute("y1", String(y1));
-        line.setAttribute("x2", String(x2));
-        line.setAttribute("y2", String(y2));
-        line.setAttribute("stroke", bothVisited ? "#15803d" : "#111");
-        line.setAttribute("stroke-width", bothVisited ? "4" : "2.5");
-        if (!bothVisited) line.setAttribute("stroke-dasharray", "7 5");
-        svgEl.appendChild(line);
+        const isActiveEdge = node.id === currentId && clickable.includes(targetId);
+
+        const midX = (x1 + x2) / 2;
+        const curveOffset = ((c + nextIdx) % 2 === 0 ? 1 : -1) * 14;
+        const midY = (y1 + y2) / 2 + curveOffset;
+        const d = `M ${x1} ${y1} Q ${midX} ${midY} ${x2} ${y2}`;
+
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", d);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke-linecap", "round");
+
+        if (bothVisited) {
+          path.setAttribute("stroke", "#15803d");
+          path.setAttribute("stroke-width", "5");
+        } else if (isActiveEdge) {
+          path.setAttribute("stroke", "#d97706");
+          path.setAttribute("stroke-width", "4.5");
+          path.setAttribute("stroke-dasharray", "10 7");
+          path.classList.add("map-edge-active");
+        } else {
+          path.setAttribute("stroke", "rgba(30, 30, 30, 0.38)");
+          path.setAttribute("stroke-width", "3");
+          path.setAttribute("stroke-dasharray", "6 6");
+        }
+        svgEl.appendChild(path);
       });
     });
   }
@@ -791,26 +1113,30 @@ function renderMapOverlay() {
   const previewNext = !isChoosing ? getClickableMapNodeIds(map) : [];
   const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
   const myVote = isChoosing ? state.pendingPath.votes[myIdx] : null;
+  const actInfo = getActInfo(map.startWave);
 
-  els.mapTitle.textContent = isChoosing
-    ? `map - wave ${state.pendingPath.nextWave}`
-    : `stage map (wave ${state.wave})`;
+  els.mapTitle.textContent = `ACT ${actInfo.act}: ${actInfo.name}`;
   els.mapSubtitle.textContent = isChoosing
     ? state.players.length > 1
-      ? "all players must vote (host = 2 votes) • click your choice again to unchoose"
-      : "pick where to go next"
-    : "viewing current stage progress (press M or close to return)";
+      ? `wave ${state.pendingPath.nextWave} • all players vote (host = 2x) • click again to unchoose`
+      : `wave ${state.pendingPath.nextWave} • pick your next stop`
+    : `${actInfo.subtitle} • press M or close to return`;
   els.mapContent.innerHTML = "";
   els.mapActions.innerHTML = "";
 
   const mapWrap = document.createElement("div");
-  mapWrap.className = "map-wrap";
+  mapWrap.className = `map-wrap map-act-${Math.min(4, actInfo.act)}`;
+  loadArt("webp/bg_map.webp", (url) => {
+    mapWrap.style.backgroundImage = `linear-gradient(rgba(248,241,216,0.72), rgba(248,241,216,0.72)), url("${url}")`;
+    mapWrap.style.backgroundSize = "cover";
+    mapWrap.style.backgroundPosition = "center";
+  });
 
   const headers = document.createElement("div");
   headers.className = "map-headers";
   map.cols.forEach((_, c) => {
     const lbl = document.createElement("div");
-    lbl.className = "map-col-label";
+    lbl.className = `map-col-label${c === 6 ? " map-col-boss" : ""}`;
     lbl.textContent = c === 6 ? `BOSS W${map.startWave + c}` : `W${map.startWave + c}`;
     headers.appendChild(lbl);
   });
@@ -832,17 +1158,19 @@ function renderMapOverlay() {
   map.cols.forEach((colNodes, c) => {
     const colEl = document.createElement("div");
     colEl.className = "map-col";
+    colsEl.appendChild(colEl);
 
     colNodes.forEach((node) => {
+      const meta = MAP_NODE_META[node.type] || MAP_NODE_META.event;
       const isCurrent = map.currentCol === c && map.cols[c][map.currentIdx]?.id === node.id;
       const isVisited = map.visited.includes(node.id);
       const isNext = clickable.includes(node.id);
       const isPreviewNext = previewNext.includes(node.id);
 
       const nodeEl = document.createElement("div");
-      nodeEl.className = "map-node";
+      nodeEl.className = `map-node ${meta.cls}`;
       nodeEl.dataset.nodeId = node.id;
-      nodeEl.style.setProperty("--ny", `${node.ny || 0}px`);
+      nodeEl.style.setProperty("--ny", `${Math.max(-8, Math.min(8, node.ny || 0))}px`);
 
       if (isCurrent) nodeEl.classList.add("current");
       else if (isVisited) nodeEl.classList.add("done");
@@ -853,10 +1181,10 @@ function renderMapOverlay() {
       if (myVote === node.id) nodeEl.classList.add("voted");
 
       if (isCurrent) {
-        const badge = document.createElement("div");
-        badge.className = "map-node-badge";
-        badge.textContent = "YOU";
-        nodeEl.appendChild(badge);
+        const pin = document.createElement("div");
+        pin.className = "map-player-pin";
+        pin.textContent = "YOU";
+        nodeEl.appendChild(pin);
       } else if (isVisited) {
         const badge = document.createElement("div");
         badge.className = "map-node-badge";
@@ -866,6 +1194,7 @@ function renderMapOverlay() {
 
       const iconDiv = document.createElement("div");
       iconDiv.className = "map-node-icon";
+      iconDiv.textContent = meta.title;
       nodeEl.appendChild(iconDiv);
 
       const label = document.createElement("div");
@@ -875,9 +1204,8 @@ function renderMapOverlay() {
 
       const tip = document.createElement("div");
       tip.className = "map-node-tip";
-      tip.textContent = myVote === node.id
-        ? `${getNodeTooltipText(node.type)} (click again to unchoose)`
-        : getNodeTooltipText(node.type);
+      const baseTip = getNodeTooltipText(node.type, map.startWave + c);
+      tip.textContent = myVote === node.id ? `${baseTip} (click again to unchoose)` : baseTip;
       nodeEl.appendChild(tip);
 
       if (isChoosing) {
@@ -906,10 +1234,16 @@ function renderMapOverlay() {
       }
 
       colEl.appendChild(nodeEl);
-      loadMapIcon(iconDiv, node.image, node.fallbackImage, node.fallbackText);
-    });
 
-    colsEl.appendChild(colEl);
+      const artPath = getMapNodeArt(node);
+      loadArt(artPath, (url) => {
+        iconDiv.textContent = "";
+        const img = document.createElement("img");
+        img.src = url;
+        img.alt = meta.title;
+        iconDiv.appendChild(img);
+      });
+    });
   });
 
   const actionBtn = document.createElement("button");
@@ -924,7 +1258,7 @@ function renderMapOverlay() {
 
   els.mapOverlay.classList.remove("hidden");
   if (isChoosing) log(`wave ${state.pendingPath.nextWave}: pick a node on the map`);
-  requestAnimationFrame(() => drawMapLines(mapBody, svgEl, map));
+  requestAnimationFrame(() => drawMapLines(mapBody, svgEl, map, clickable));
 }
 
 function showPathModal() {
@@ -946,10 +1280,12 @@ function getCardPrice(cardId) {
 }
 
 function getDiscountedPrice(p, basePrice) {
+  if (hasRelic(p, "infinite_money")) return 0;
   return hasRelic(p, "vip_card") ? Math.max(1, Math.round(basePrice * 0.75)) : basePrice;
 }
 
 function openShopNode() {
+  hideTitleScreen();
   const cardsStock = [];
   const ammoId = Math.random() < 0.10 ? "gun_ammo_blue" : "gun_ammo";
   cardsStock.push({ cardId: ammoId, basePrice: getCardPrice(ammoId), boughtBy: [] });
@@ -962,7 +1298,7 @@ function openShopNode() {
     }
   }
 
-  const relicPool = Object.values(RELIC_LIBRARY).filter((r) => !r.boss);
+  const relicPool = Object.values(RELIC_LIBRARY).filter((r) => !r.boss && !r.devOnly);
   const relicsStock = [];
   const shuffledRelics = shuffle(relicPool);
   for (let i = 0; i < 2 && i < shuffledRelics.length; i++) {
@@ -995,7 +1331,10 @@ function applyShopBuyCard(playerIdx, slotIdx) {
   p.bux -= price;
   p.masterDeck.push(makeCard(item.cardId, 1));
   item.boughtBy.push(playerIdx);
-  playSfx("coin");
+  if (state.runMemory) {
+    state.runMemory.shopNotes.push(`bought ${CARD_LIBRARY[item.cardId].name} at coles`);
+  }
+  playSfx("cash");
   log(`${p.name} bought ${CARD_LIBRARY[item.cardId].name}`);
   syncOnline();
   render();
@@ -1013,7 +1352,10 @@ function applyShopBuyRelic(playerIdx, slotIdx) {
   p.bux -= price;
   p.relics.push(item.relicId);
   item.boughtBy.push(playerIdx);
-  playSfx("coin");
+  if (state.runMemory) {
+    state.runMemory.shopNotes.push(`bought ${RELIC_LIBRARY[item.relicId].name} at the shop`);
+  }
+  playSfx("cash");
   log(`${p.name} bought ${RELIC_LIBRARY[item.relicId].name}`);
   syncOnline();
   render();
@@ -1048,6 +1390,9 @@ function applyShopRemoveCard(playerIdx, deckIdx) {
   p.bux -= price;
   const rem = p.masterDeck.splice(deckIdx, 1)[0];
   state.pendingShop.removedBy.push(playerIdx);
+  if (state.runMemory) {
+    state.runMemory.shopNotes.push(`trashed ${CARD_LIBRARY[rem.id].name}`);
+  }
   let extra = "";
   if (hasRelic(p, "recycling_bin")) {
     healPlayer(p, 10);
@@ -1073,6 +1418,9 @@ function applyShopUpgradeCard(playerIdx, deckIdx) {
   p.bux -= price;
   card.level += 1;
   state.pendingShop.upgradedBy.push(playerIdx);
+  if (state.runMemory) {
+    state.runMemory.shopNotes.push(`taped ${CARD_LIBRARY[card.id].name} at shop`);
+  }
   playSfx("tape");
   log(`${p.name} upgraded ${CARD_LIBRARY[card.id].name}`);
   syncOnline();
@@ -1124,18 +1472,19 @@ function showShopModal() {
 
   const quote = document.createElement("div");
   quote.className = "arena-quote";
-  quote.textContent = isDone ? '"waiting on ur slow friends..."' : '"got some real good garbage today"';
+  quote.textContent = isDone ? '"waiting on ur slow friends..."' : '"down down, prices are down (mostly)"';
   infoCol.appendChild(quote);
 
+  const coinIconHtml = `<img src="webp/coin.webp" class="coin-icon" alt="$" />`;
   const buxPill = document.createElement("div");
   buxPill.className = "shop-bux-pill";
-  buxPill.innerHTML = `<img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" /> <span>${p.bux} LE COIN</span>`;
+  buxPill.innerHTML = `${coinIconHtml} <span>${p.bux} LE COIN</span>`;
   infoCol.appendChild(buxPill);
 
   npcRow.appendChild(infoCol);
   els.arenaNode.appendChild(npcRow);
 
-  loadArt("images/merchant.png", (url) => {
+  loadArt("webp/merchant.webp", (url) => {
     const img = document.createElement("img");
     img.src = url;
     img.alt = "merchant";
@@ -1222,9 +1571,7 @@ function showShopModal() {
     const buyBtn = document.createElement("button");
     buyBtn.className = "price-btn";
     buyBtn.disabled = bought || p.bux < price;
-    buyBtn.innerHTML = bought
-      ? "SOLD"
-      : `<img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" /> ${price}`;
+    buyBtn.innerHTML = bought ? "SOLD" : `${coinIconHtml} ${price}`;
     buyBtn.onclick = () => {
       hideFloatingCardTip();
       if (net.mode === "client") sendClientAction({ action: "shopBuyCard", slotIdx });
@@ -1258,9 +1605,7 @@ function showShopModal() {
     const btn = document.createElement("button");
     btn.className = "price-btn";
     btn.disabled = bought || p.bux < price;
-    btn.innerHTML = bought
-      ? "OWNED"
-      : `<img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" /> ${price}`;
+    btn.innerHTML = bought ? "OWNED" : `${coinIconHtml} ${price}`;
     btn.onclick = () => {
       if (net.mode === "client") sendClientAction({ action: "shopBuyRelic", slotIdx });
       else applyShopBuyRelic(myIdx, slotIdx);
@@ -1277,9 +1622,7 @@ function showShopModal() {
   const healBtn = document.createElement("button");
   healBtn.className = "price-btn";
   healBtn.disabled = healUsed || p.hp >= p.maxHp || p.bux < healPrice;
-  healBtn.innerHTML = healUsed
-    ? "USED"
-    : `<img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" /> ${healPrice}`;
+  healBtn.innerHTML = healUsed ? "USED" : `${coinIconHtml} ${healPrice}`;
   healBtn.onclick = () => {
     if (net.mode === "client") sendClientAction({ action: "shopHeal" });
     else applyShopHeal(myIdx);
@@ -1295,9 +1638,7 @@ function showShopModal() {
   const remBtn = document.createElement("button");
   remBtn.className = "price-btn";
   remBtn.disabled = remUsed || p.masterDeck.length === 0 || p.bux < remPrice;
-  remBtn.innerHTML = remUsed
-    ? "USED"
-    : `<img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" /> ${remPrice}`;
+  remBtn.innerHTML = remUsed ? "USED" : `${coinIconHtml} ${remPrice}`;
   remBtn.onclick = () => {
     state.shopSubMode = "remove";
     showShopModal();
@@ -1313,9 +1654,7 @@ function showShopModal() {
   const upgBtn = document.createElement("button");
   upgBtn.className = "price-btn";
   upgBtn.disabled = upgUsed || p.masterDeck.length === 0 || p.bux < upgPrice;
-  upgBtn.innerHTML = upgUsed
-    ? "USED"
-    : `<img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" /> ${upgPrice}`;
+  upgBtn.innerHTML = upgUsed ? "USED" : `${coinIconHtml} ${upgPrice}`;
   upgBtn.onclick = () => {
     state.shopSubMode = "upgrade";
     showShopModal();
@@ -1337,6 +1676,7 @@ function showShopModal() {
 }
 
 function openCampfireNode() {
+  hideTitleScreen();
   state.pendingCampfire = { donePlayers: {} };
   state.campfireSubMode = null;
   if (state.modalMode && state.modalMode !== "viewer") closeModal();
@@ -1353,6 +1693,7 @@ function applyCampfireAction(playerIdx, choice, targetIdx = 0) {
   if (choice === "heal") {
     const amt = Math.ceil(p.maxHp * 0.4);
     const gained = healPlayer(p, amt);
+    if (state.runMemory) state.runMemory.campfireNotes.push("slept at a campfire");
     playSfx("heal");
     triggerScreenFx("fx-heal");
     spawnFloatText(`+${gained} HP`, "fp-heal", true, { kind: "player" });
@@ -1361,6 +1702,7 @@ function applyCampfireAction(playerIdx, choice, targetIdx = 0) {
     const card = p.masterDeck[targetIdx];
     if (card) {
       card.level += 1;
+      if (state.runMemory) state.runMemory.campfireNotes.push(`upgraded ${CARD_LIBRARY[card.id].name}`);
       playSfx("tape");
       spawnFloatText(`+1 ${CARD_LIBRARY[card.id].name}`, "fp-warn", true, { kind: "player" });
       log(`${p.name} upgraded ${CARD_LIBRARY[card.id].name}`);
@@ -1374,6 +1716,7 @@ function applyCampfireAction(playerIdx, choice, targetIdx = 0) {
         p.bux += 15;
         extra = " (+10 hp & +15$ recycling bin!)";
       }
+      if (state.runMemory) state.runMemory.campfireNotes.push(`burned ${CARD_LIBRARY[rem.id].name}`);
       playSfx("yeet");
       log(`${p.name} trashed ${CARD_LIBRARY[rem.id].name}${extra}`);
     }
@@ -1432,7 +1775,7 @@ function showCampfireModal() {
     npcImg.alt = "campfire";
     els.arenaNode.appendChild(npcImg);
 
-    loadArt("images/campfire.png", (url) => {
+    loadArt("webp/campfire.webp", (url) => {
       npcImg.src = url;
       npcImg.classList.remove("hidden");
     });
@@ -1541,46 +1884,294 @@ function showCampfireModal() {
 }
 
 function openEventNode() {
+  hideTitleScreen();
   const ev = randomFrom(MYSTERY_EVENTS);
-  state.pendingEvent = { eventId: ev.id, results: {}, donePlayers: {} };
+  const triviaIdx = ev.id === "cash_cab" ? Math.floor(Math.random() * GOOF_TRIVIA_BANK.length) : 0;
+  const briefcases = ev.id === "briefcase_deal" ? shuffle(["jackpot", "cash", "goose"]) : null;
+  state.pendingEvent = {
+    eventId: ev.id,
+    triviaIdx,
+    briefcases,
+    results: {},
+    donePlayers: {}
+  };
   if (state.modalMode && state.modalMode !== "viewer") closeModal();
   syncOnline();
   render();
   syncModalsFromState();
 }
 
+function recordEventNote(note) {
+  if (!note) return;
+  if (!state.runMemory && typeof createRunMemory === "function") state.runMemory = createRunMemory();
+  if (state.runMemory) {
+    state.runMemory.eventNotes.push(note);
+    if (state.runMemory.eventNotes.length > 10) state.runMemory.eventNotes.shift();
+  }
+}
+
 function applyEventChoice(playerIdx, choiceId) {
-  if (!state.pendingEvent || state.pendingEvent.donePlayers[playerIdx]) return;
+  if (!state.pendingEvent || state.pendingEvent.results[playerIdx] || state.pendingEvent.donePlayers[playerIdx]) return;
   const p = state.players[playerIdx];
   const evId = state.pendingEvent.eventId;
   let resultMsg = "nothing happened.";
+  let tone = "info";
+  let badge = "DONE";
 
-  if (evId === "vending") {
-    if (choiceId === "kick") {
-      if (Math.random() < 0.5) {
+  if (evId === "ac_gameshow") {
+    if (choiceId === "ac6") {
+      p.bux += 50;
+      const cardId = randomFrom(DROP_BY_RARITY.rare);
+      p.masterDeck.push(makeCard(cardId, 1));
+      playSfx("win");
+      tone = "good";
+      badge = "JACKPOT!";
+      resultMsg = `HOST: "GO DANCE WITH THE ANGELS!! CORRECT!! AC6 IS PEAK!!" (+50 le coin & rare card: ${CARD_LIBRARY[cardId].name}!)`;
+      recordEventNote("aced the AC6 gameshow");
+    } else if (choiceId === "ac7") {
+      p.bux += 18;
+      playSfx("cash");
+      tone = "ok";
+      badge = "DECENT";
+      resultMsg = `HOST: "Good taste, Trigger's cool, still no Allied Attack though. Have a consolation prize!" (+18 le coin)`;
+      recordEventNote("picked AC7 on the gameshow");
+    } else if (choiceId === "armored_core") {
+      p.hp = Math.max(1, p.hp - 9);
+      p.hangoverPending = true;
+      playSfx("trombone");
+      triggerScreenFx("fx-hurt", "screen-shake");
+      tone = "bad";
+      badge = "TRAPDOOR!";
+      resultMsg = `HOST: "THAT'S A MECH GAME NOT FIGHTER JETS!! WRONG AC!!" *TRAPDOOR OPENS* (Took 9 dmg!)`;
+      recordEventNote("picked Armored Core instead of Ace Combat 6 and fell in a trapdoor");
+    } else if (choiceId === "animal_crossing") {
+      p.hp = Math.max(1, p.hp - 10);
+      p.masterDeck.push(makeCard("spam_call", 1));
+      playSfx("trombone");
+      triggerScreenFx("fx-hurt", "screen-shake");
+      tone = "bad";
+      badge = "WRONG GENRE!";
+      resultMsg = `HOST: "ANIMAL CROSSING?! TOM NOOK IS COMING FOR YOUR KNEECAPS!!" (Took 10 dmg & gained Spam Call!)`;
+      recordEventNote("answered Animal Crossing on an Ace Combat gameshow");
+    }
+  } else if (evId === "cash_cab") {
+    const qObj = GOOF_TRIVIA_BANK[state.pendingEvent.triviaIdx || 0] || GOOF_TRIVIA_BANK[0];
+    const picked = qObj.options.find((o) => o.id === choiceId) || qObj.options[0];
+    resultMsg = picked.note;
+    if (picked.outcome === "best") {
+      tone = "good";
+      badge = "CORRECT!";
+      playSfx("win");
+      if (qObj.id === "emu_war") {
+        p.bux += 40;
+        healPlayer(p, 6);
+      } else if (qObj.id === "empty_gun") {
+        p.bux += 35;
+        p.masterDeck.push(makeCard(randomFrom(DROP_BY_RARITY.uncommon), 1));
+      } else if (qObj.id === "oil_ignite") {
+        p.bux += 40;
+        p.masterDeck.push(makeCard("matchstick", 1));
+      } else {
+        p.bux += 45;
+        p.masterDeck.push(makeCard(randomFrom(DROP_BY_RARITY.rare), 1));
+      }
+      recordEventNote("won Cash Cab trivia");
+    } else if (picked.outcome === "ok") {
+      tone = "ok";
+      badge = "MEH";
+      playSfx("cash");
+      if (qObj.id === "oil_ignite") healPlayer(p, 5);
+      else p.bux += 10;
+    } else if (picked.outcome === "awful") {
+      tone = "bad";
+      badge = "EJECTED!";
+      p.hp = Math.max(1, p.hp - 10);
+      p.masterDeck.push(makeCard("parking_ticket", 1));
+      playSfx("trombone");
+      triggerScreenFx("fx-hurt", "screen-shake");
+      recordEventNote("got ejected from Cash Cab");
+    } else {
+      tone = "bad";
+      badge = "WRONG!";
+      p.hp = Math.max(1, p.hp - (qObj.id === "empty_gun" ? 7 : 6));
+      if (qObj.id === "empty_gun" && choiceId === "reload") p.masterDeck.push(makeCard("spam_call", 1));
+      playSfx("playerHurt");
+      triggerScreenFx("fx-hurt", "screen-shake");
+      recordEventNote("failed Cash Cab trivia");
+    }
+  } else if (evId === "briefcase_deal") {
+    if (choiceId === "banker") {
+      p.bux += 18;
+      playSfx("cash");
+      tone = "ok";
+      badge = "DEAL!";
+      resultMsg = "You took the Banker's safe offer and walked away with +18 le coin.";
+    } else {
+      const idx = Number(choiceId.split("_")[1]) || 0;
+      const inside = (state.pendingEvent.briefcases || ["jackpot", "cash", "goose"])[idx] || "cash";
+      if (inside === "jackpot") {
+        p.bux += 45;
+        const r = giveRandomRelic(p, false);
+        playSfx("win");
+        tone = "good";
+        badge = "JACKPOT!";
+        resultMsg = r
+          ? `BRIEFCASE #${idx + 1} HAD THE JACKPOT!! +45 le coin & relic: ${r.name}!`
+          : `BRIEFCASE #${idx + 1} HAD +75 LE COIN!!`;
+        if (!r) p.bux += 30;
+        recordEventNote("hit the Briefcase jackpot");
+      } else if (inside === "cash") {
+        p.bux += 20;
+        healPlayer(p, 5);
+        playSfx("cash");
+        tone = "ok";
+        badge = "NOT BAD";
+        resultMsg = `Briefcase #${idx + 1} had a sandwich and +20 le coin (+5 hp).`;
+      } else {
+        p.hp = Math.max(1, p.hp - 7);
+        playSfx("honk");
+        triggerScreenFx("fx-hurt", "screen-shake");
+        tone = "bad";
+        badge = "GOOSE!!";
+        resultMsg = `AN ANGRY GOOSE FLEW OUT OF BRIEFCASE #${idx + 1}!! HONK!! (Took 7 dmg!)`;
+        recordEventNote("got jumped by a briefcase goose");
+      }
+    }
+  } else if (evId === "wheel_of_chaos") {
+    if (choiceId === "leave") {
+      healPlayer(p, 6);
+      playSfx("heal");
+      tone = "ok";
+      badge = "SMART";
+      resultMsg = "You ignored the sketchy wheel and stretched (+6 hp).";
+    } else {
+      const rigged = choiceId === "spin_rigged" && p.bux >= 25;
+      if (rigged) p.bux -= 25;
+      const goodOutcomes = ["mega_cash", "relic", "bullet", "upgrade"];
+      const allOutcomes = [...goodOutcomes, "ambush", "ticket"];
+      const roll = randomFrom(rigged ? goodOutcomes : allOutcomes);
+      if (roll === "mega_cash") {
+        p.bux += 75;
+        playSfx("win");
+        tone = "good";
+        badge = "75 LE COIN!";
+        resultMsg = "WHEEL LANDED ON GOLD!! +75 le coin!";
+        recordEventNote("won 75 le coin on the Wheel");
+      } else if (roll === "relic") {
+        const r = giveRandomRelic(p, false);
+        playSfx("win");
+        tone = "good";
+        badge = "RELIC!";
+        resultMsg = r ? `WHEEL LANDED ON RELIC: ${r.name}!` : "Already own every relic (+50 le coin)!";
+        if (!r) p.bux += 50;
+      } else if (roll === "bullet") {
+        if (p.hasGun && p.gunBullets < 6) {
+          p.gunBullets = Math.min(6, p.gunBullets + 2);
+          playSfx("reload");
+          resultMsg = "WHEEL LANDED ON AMMO!! Loaded +2 bullets straight into your gun!";
+        } else {
+          p.masterDeck.push(makeCard("gun_ammo", 1));
+          playSfx("card");
+          resultMsg = "WHEEL LANDED ON AMMO!! Added 1 single bullet to your deck!";
+        }
+        tone = "good";
+        badge = "AMMO!";
+      } else if (roll === "upgrade") {
+        for (let i = 0; i < 2 && p.masterDeck.length > 0; i++) randomFrom(p.masterDeck).level += 1;
+        playSfx("tape");
+        tone = "good";
+        badge = "UPGRADE x2!";
+        resultMsg = "WHEEL LANDED ON DUCT TAPE!! Upgraded 2 random cards in your deck!";
+      } else if (roll === "ambush") {
+        p.hp = Math.max(1, p.hp - 8);
+        playSfx("playerHurt");
+        triggerScreenFx("fx-hurt", "screen-shake");
+        tone = "bad";
+        badge = "WHAMMY!";
+        resultMsg = "WHEEL LANDED ON 'PUNCHED BY CARNIE'!! Took 8 dmg!";
+        recordEventNote("got punched by a carnie");
+      } else {
+        p.bux += 35;
+        p.masterDeck.push(makeCard("parking_ticket", 1));
+        playSfx("cash");
+        tone = "bad";
+        badge = "AUDIT!";
+        resultMsg = "WHEEL LANDED ON 'TAX REFUND + PARKING TICKET' (+35 le coin & Parking Ticket curse)!";
+      }
+    }
+  } else if (evId === "coles_checkout") {
+    if (choiceId === "honest" && p.bux >= 15) {
+      p.bux -= 15;
+      healPlayer(p, 14);
+      const cIdx = p.masterDeck.findIndex((c) => CARD_LIBRARY[c.id] && CARD_LIBRARY[c.id].curse);
+      const cured = cIdx !== -1 ? p.masterDeck.splice(cIdx, 1)[0] : null;
+      playSfx("heal");
+      tone = "good";
+      badge = "RECEIPT OK";
+      resultMsg = `Paid honestly (+14 hp${cured ? ` & trashed ${CARD_LIBRARY[cured.id].name}` : ""})!`;
+    } else if (choiceId === "onions") {
+      if (Math.random() < 0.6) {
         const cardId = randomFrom(DROP_BY_RARITY.rare);
         p.masterDeck.push(makeCard(cardId, 1));
-        playSfx("win");
-        resultMsg = `got rare card: ${CARD_LIBRARY[cardId].name}!`;
+        playSfx("snatch");
+        tone = "good";
+        badge = "STOLEN!";
+        resultMsg = `Scanned a ${CARD_LIBRARY[cardId].name} as Brown Onions ($0.40) and walked right out!`;
+        recordEventNote("scanned a rare card as brown onions at Coles");
       } else {
-        p.hp = Math.max(1, p.hp - 5);
-        playSfx("playerHurt");
-        resultMsg = "stubbed your toe! took 5 dmg.";
+        p.hp = Math.max(1, p.hp - 7);
+        p.masterDeck.push(makeCard("parking_ticket", 1));
+        playSfx("stun");
+        triggerScreenFx("fx-hurt", "screen-shake");
+        tone = "bad";
+        badge = "ALARM!!";
+        resultMsg = "RED LIGHT FLASHING!! Mall Cop tackled you (-7 dmg & Parking Ticket)!";
+        recordEventNote("got busted at Coles self-checkout");
       }
-    } else if (choiceId === "pay" && p.bux >= 20) {
+    } else if (choiceId === "snag") {
+      p.bux += 15;
+      p.masterDeck.push(makeCard("bunnings_snag", 1));
+      playSfx("cash");
+      tone = "good";
+      badge = "SNAG!";
+      resultMsg = "Grabbed +15 le coin and a hot Bunnings Snag card!";
+    }
+  } else if (evId === "fight_club") {
+    if (choiceId === "bet_goose" && p.bux >= 20) {
       p.bux -= 20;
-      const cardId = randomFrom(DROP_BY_RARITY.uncommon);
-      p.masterDeck.push(makeCard(cardId, 1));
-      playSfx("card");
-      resultMsg = `bought ${CARD_LIBRARY[cardId].name}!`;
-    } else if (choiceId === "leave") {
-      healPlayer(p, 5);
+      if (Math.random() < 0.55) {
+        p.bux += 55;
+        playSfx("honk");
+        tone = "good";
+        badge = "GOOSE WINS!";
+        resultMsg = "THE GOOSE SUPLEXED FLORIDA MAN!! You won 55 le coin!";
+        recordEventNote("bet on a goose in fight club");
+      } else {
+        playSfx("trombone");
+        tone = "bad";
+        badge = "LOST BET";
+        resultMsg = "Florida Man pulled out an alligator... you lost 20 le coin.";
+      }
+    } else if (choiceId === "jump_in") {
+      p.hp = Math.max(1, p.hp - 6);
+      const r = giveRandomRelic(p, false);
+      playSfx("hit");
+      triggerScreenFx("fx-hurt", "screen-shake");
+      tone = "good";
+      badge = "BRAWLED!";
+      resultMsg = r ? `You threw hands (-6 hp) and won a RELIC: ${r.name}!` : "You threw hands (-6 hp) and looted +40 le coin!";
+      if (!r) p.bux += 40;
+      recordEventNote("jumped into carpark fight club");
+    } else {
+      healPlayer(p, 7);
       playSfx("heal");
-      resultMsg = "walked away peacefully (+5 hp).";
+      tone = "ok";
+      badge = "CHILL";
+      resultMsg = "Watched from the sidelines and stretched (+7 hp).";
     }
   } else if (evId === "arms_dealer") {
-    if (choiceId === "buy_bullet" && p.bux >= 45) {
-      p.bux -= 45;
+    if (choiceId === "buy_bullet" && p.bux >= 40) {
+      p.bux -= 40;
       if (p.hasGun && p.gunBullets < 6) {
         p.gunBullets += 1;
         playSfx("reload");
@@ -1590,8 +2181,10 @@ function applyEventChoice(playerIdx, choiceId) {
         playSfx("card");
         resultMsg = "added 1 single bullet to your deck!";
       }
+      tone = "good";
+      badge = "LOADED";
     } else if (choiceId === "gamble_blue") {
-      if (Math.random() < 0.25) {
+      if (Math.random() < 0.30) {
         if (p.hasGun && p.gunBluePos === 0 && p.gunBullets < 6) {
           p.gunBullets += 1;
           p.gunBluePos = p.gunBullets;
@@ -1602,150 +2195,47 @@ function applyEventChoice(playerIdx, choiceId) {
           playSfx("win");
           resultMsg = "got a blue bullet card in your deck!";
         }
+        tone = "good";
+        badge = "BLUE SHELL!";
+        recordEventNote("scored a blue bullet in an alley");
       } else {
-        p.hp = Math.max(1, p.hp - 10);
+        p.hp = Math.max(1, p.hp - 9);
         playSfx("playerHurt");
-        resultMsg = "it misfired in your hand! took 10 dmg.";
+        triggerScreenFx("fx-hurt", "screen-shake");
+        tone = "bad";
+        badge = "MISFIRE!";
+        resultMsg = "it misfired in your hand! took 9 dmg.";
       }
     } else if (choiceId === "leave") {
-      healPlayer(p, 4);
+      healPlayer(p, 5);
       playSfx("heal");
-      resultMsg = "walked away (+4 hp).";
-    }
-  } else if (evId === "pawn_shop") {
-    if (choiceId === "sell") {
-      const idx = p.masterDeck.findIndex((c) => CARD_LIBRARY[c.id].rarity === "common");
-      if (idx !== -1) {
-        const rem = p.masterDeck.splice(idx, 1)[0];
-        p.bux += 30;
-        playSfx("coin");
-        resultMsg = `sold ${CARD_LIBRARY[rem.id].name} for +30 le coin!`;
-      } else {
-        p.bux += 10;
-        resultMsg = "no common cards to sell (+10 le coin pity tip).";
-      }
-    } else if (choiceId === "tape" && p.bux >= 30 && p.masterDeck.length > 0) {
-      p.bux -= 30;
-      const pick = randomFrom(p.masterDeck);
-      pick.level += 1;
-      playSfx("tape");
-      resultMsg = `upgraded ${CARD_LIBRARY[pick.id].name}!`;
-    } else if (choiceId === "leave") {
-      p.bux += 10;
-      resultMsg = "found +10 le coin on the counter.";
-    }
-  } else if (evId === "sample_stand") {
-    if (choiceId === "eat") {
-      healPlayer(p, 10);
-      playSfx("heal");
-      resultMsg = "tasted weird but healed +10 hp!";
-    } else if (choiceId === "rob") {
-      p.bux += 30;
-      p.masterDeck.push(makeCard("hot_potato", 1));
-      playSfx("coin");
-      resultMsg = "stole +30 le coin (and a hot potato slipped into your deck)!";
-    } else if (choiceId === "leave") {
-      healPlayer(p, 3);
-      playSfx("heal");
-      resultMsg = "kept walking (+3 hp).";
-    }
-  } else if (evId === "treasure") {
-    if (choiceId === "grab") {
-      p.bux += 25;
-      playSfx("coin");
-      resultMsg = "grabbed +25 le coin!";
-    } else if (choiceId === "deep") {
-      if (Math.random() < 0.55) {
-        const r = giveRandomRelic(p, false);
-        playSfx("win");
-        resultMsg = r ? `found a relic: ${r.name}!` : "already have every relic (+30 le coin)!";
-        if (!r) p.bux += 30;
-      } else {
-        p.hp = Math.max(1, p.hp - 7);
-        playSfx("playerHurt");
-        resultMsg = "something bit your hand! took 7 dmg.";
-      }
-    } else if (choiceId === "leave") {
-      healPlayer(p, 4);
-      playSfx("heal");
-      resultMsg = "walked away (+4 hp).";
-    }
-  } else if (evId === "duplicator") {
-    if (choiceId === "dupe" && p.bux >= 25 && p.masterDeck.length > 0) {
-      p.bux -= 25;
-      const pick = randomFrom(p.masterDeck);
-      p.masterDeck.push(makeCard(pick.id, pick.level));
-      playSfx("card");
-      resultMsg = `copied ${CARD_LIBRARY[pick.id].name} into your deck!`;
-    } else if (choiceId === "heal") {
-      healPlayer(p, 8);
-      playSfx("heal");
-      resultMsg = "took a quick nap (+8 hp).";
+      tone = "ok";
+      badge = "PEACE";
+      resultMsg = "walked away (+5 hp).";
     }
   } else if (evId === "shady_doctor") {
-    if (choiceId === "full_heal" && p.bux >= 35) {
-      p.bux -= 35;
+    if (choiceId === "full_heal" && p.bux >= 30) {
+      p.bux -= 30;
       healPlayer(p, p.maxHp);
       playSfx("heal");
+      tone = "good";
+      badge = "FULL HP!";
       resultMsg = "cracked your spine! healed to FULL HP!";
     } else if (choiceId === "relic_trade") {
       p.maxHp = Math.max(10, p.maxHp - 6);
       p.hp = Math.min(p.hp, p.maxHp);
       const r = giveRandomRelic(p, false);
       playSfx("win");
+      tone = "good";
+      badge = "SURGERY";
       resultMsg = r ? `lost 6 max HP, got relic: ${r.name}!` : "already own every relic (+30 le coin)!";
       if (!r) p.bux += 30;
     } else if (choiceId === "leave") {
-      healPlayer(p, 3);
-      playSfx("heal");
-      resultMsg = "sprinted away (+3 hp).";
-    }
-  } else if (evId === "gambling_alley") {
-    if (choiceId === "bet" && p.bux >= 25) {
-      p.bux -= 25;
-      if (Math.random() < 0.5) {
-        p.bux += 65;
-        playSfx("coin");
-        resultMsg = "won 65 le coin!";
-      } else {
-        playSfx("click");
-        resultMsg = "lost your 25 le coin lol.";
-      }
-    } else if (choiceId === "roulette") {
-      if (Math.random() < 0.5) {
-        if (p.hasGun && p.gunBullets < 6) {
-          p.gunBullets = Math.min(6, p.gunBullets + 2);
-          playSfx("reload");
-          resultMsg = "won +2 bullets loaded in your gun!";
-        } else {
-          p.masterDeck.push(makeCard("gun_ammo", 1));
-          playSfx("card");
-          resultMsg = "won a 1 single bullet card!";
-        }
-      } else {
-        p.hp = Math.max(1, p.hp - 8);
-        playSfx("playerHurt");
-        resultMsg = "ouch! took 8 dmg.";
-      }
-    } else if (choiceId === "leave") {
-      p.bux += 10;
-      playSfx("coin");
-      resultMsg = "found +10 le coin on the ground.";
-    }
-  } else if (evId === "abandoned_gym") {
-    if (choiceId === "lift") {
-      p.maxHp += 6;
-      p.hp = Math.max(1, p.hp - 4);
-      playSfx("hit");
-      resultMsg = "gains!! +6 max HP, took 4 dmg.";
-    } else if (choiceId === "scoop") {
-      p.masterDeck.push(makeCard("adrenaline", 1));
-      playSfx("card");
-      resultMsg = "added adrenaline shot to your deck!";
-    } else if (choiceId === "leave") {
       healPlayer(p, 4);
       playSfx("heal");
-      resultMsg = "stretched & left (+4 hp).";
+      tone = "ok";
+      badge = "ESCAPED";
+      resultMsg = "sprinted away (+4 hp).";
     }
   } else if (evId === "cursed_altar") {
     if (choiceId === "nuke") {
@@ -1755,21 +2245,36 @@ function applyEventChoice(playerIdx, choiceId) {
       p.hp = Math.max(1, p.hp - 6);
       p.masterDeck.push(makeCard("hot_potato", 1));
       playSfx("tape");
+      tone = "ok";
+      badge = "ZAPPED!";
       resultMsg = "upgraded 2 random cards! took 6 dmg & got a hot potato.";
+      recordEventNote("microwaved their deck");
     } else if (choiceId === "coins") {
       p.bux += 25;
-      playSfx("coin");
+      playSfx("cash");
+      tone = "ok";
+      badge = "+25$";
       resultMsg = "scraped +25 le coin off the microwave!";
     } else if (choiceId === "leave") {
-      healPlayer(p, 5);
+      healPlayer(p, 6);
       playSfx("heal");
-      resultMsg = "unplugged it (+5 hp).";
+      tone = "ok";
+      badge = "UNPLUGGED";
+      resultMsg = "unplugged it (+6 hp).";
     }
   }
 
-  state.pendingEvent.results[playerIdx] = resultMsg;
-  state.pendingEvent.donePlayers[playerIdx] = true;
+  state.pendingEvent.results[playerIdx] = { msg: resultMsg, tone, badge };
+  log(`${p.name}: ${resultMsg}`);
+  syncOnline();
   render();
+  syncModalsFromState();
+}
+
+function applyEventContinue(playerIdx) {
+  if (!state.pendingEvent || state.pendingEvent.donePlayers[playerIdx]) return;
+  state.pendingEvent.donePlayers[playerIdx] = true;
+  playSfx("card");
   checkEventComplete();
 }
 
@@ -1778,8 +2283,6 @@ function checkEventComplete() {
   const connected = activeConnectedPlayers();
   const allDone = connected.every((pl) => state.pendingEvent.donePlayers[state.players.indexOf(pl)]);
   if (allDone) {
-    const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
-    log(state.pendingEvent.results[myIdx] || "event finished");
     state.pendingEvent = null;
     openPathChoices();
   } else {
@@ -1794,6 +2297,7 @@ function showEventModal() {
   const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
   const p = state.players[myIdx];
   const ev = MYSTERY_EVENTS.find((m) => m.id === state.pendingEvent.eventId) || MYSTERY_EVENTS[0];
+  const res = state.pendingEvent.results[myIdx];
   const isDone = Boolean(state.pendingEvent.donePlayers[myIdx]);
 
   els.arenaNode.innerHTML = "";
@@ -1801,31 +2305,88 @@ function showEventModal() {
   const titleBar = document.createElement("div");
   titleBar.className = "arena-title-bar";
   titleBar.innerHTML = `<h2>${ev.title}</h2><p>${
-    isDone ? "waiting for teammates..." : `your le coin: ${p.bux} • your hp: ${p.hp}/${p.maxHp}`
+    isDone
+      ? "waiting for teammates..."
+      : `your le coin: ${p.bux} • your hp: ${p.hp}/${p.maxHp}`
   }</p>`;
   els.arenaNode.appendChild(titleBar);
 
-  const box = document.createElement("div");
-  box.className = "event-box";
-  box.textContent = isDone ? state.pendingEvent.results[myIdx] : ev.text;
-  els.arenaNode.appendChild(box);
+  const npcRow = document.createElement("div");
+  npcRow.className = "arena-npc-row";
 
-  if (!isDone) {
-    const actions = document.createElement("div");
-    actions.className = "arena-actions";
-    ev.choices.forEach((ch) => {
-      const btn = document.createElement("button");
-      btn.className = "modal-btn";
-      btn.textContent = ch.label;
-      btn.disabled = ch.cost > 0 && p.bux < ch.cost;
-      btn.onclick = () => {
-        if (net.mode === "client") sendClientAction({ action: "eventChoice", choiceId: ch.id });
-        else applyEventChoice(myIdx, ch.id);
+  const evImg = document.createElement("img");
+  evImg.className = "arena-npc-img hidden";
+  evImg.alt = ev.title;
+  loadArt("webp/event.webp", (url) => {
+    evImg.src = url;
+    evImg.classList.remove("hidden");
+  });
+  npcRow.appendChild(evImg);
+
+  const box = document.createElement("div");
+  box.className = "event-box event-box-rich";
+
+  const hostRow = document.createElement("div");
+  hostRow.className = "event-host-row";
+  hostRow.innerHTML = `<span class="event-badge">${ev.badge || "MYSTERY"}</span><span class="event-host-name">${ev.host || "❓ ENCOUNTER"}</span>`;
+  box.appendChild(hostRow);
+
+  if (res) {
+    const resBanner = document.createElement("div");
+    resBanner.className = `event-result-box res-${res.tone || "info"}`;
+    resBanner.innerHTML = `<div class="event-res-badge">${res.badge || "RESULT"}</div><div class="event-res-msg">${res.msg}</div>`;
+    box.appendChild(resBanner);
+    npcRow.appendChild(box);
+    els.arenaNode.appendChild(npcRow);
+
+    if (!isDone) {
+      const actions = document.createElement("div");
+      actions.className = "arena-actions";
+      const contBtn = document.createElement("button");
+      contBtn.className = "modal-btn modal-btn-green";
+      contBtn.textContent = "continue ->";
+      contBtn.onclick = () => {
+        if (net.mode === "client") sendClientAction({ action: "eventContinue" });
+        else applyEventContinue(myIdx);
       };
-      actions.appendChild(btn);
-    });
-    els.arenaNode.appendChild(actions);
+      actions.appendChild(contBtn);
+      els.arenaNode.appendChild(actions);
+    }
+    return;
   }
+
+  let choices = ev.choices;
+  if (ev.id === "cash_cab") {
+    const qObj = GOOF_TRIVIA_BANK[state.pendingEvent.triviaIdx || 0] || GOOF_TRIVIA_BANK[0];
+    const prompt = document.createElement("div");
+    prompt.className = "event-prompt-text";
+    prompt.innerHTML = `${ev.text}<div class="event-quiz-q">${qObj.q}</div>`;
+    box.appendChild(prompt);
+    choices = qObj.options.map((o) => ({ id: o.id, label: o.label, cost: 0 }));
+  } else {
+    const prompt = document.createElement("div");
+    prompt.className = "event-prompt-text";
+    prompt.textContent = ev.text;
+    box.appendChild(prompt);
+  }
+
+  npcRow.appendChild(box);
+  els.arenaNode.appendChild(npcRow);
+
+  const actions = document.createElement("div");
+  actions.className = "arena-actions";
+  choices.forEach((ch) => {
+    const btn = document.createElement("button");
+    btn.className = "modal-btn";
+    btn.textContent = ch.label;
+    btn.disabled = ch.cost > 0 && p.bux < ch.cost;
+    btn.onclick = () => {
+      if (net.mode === "client") sendClientAction({ action: "eventChoice", choiceId: ch.id });
+      else applyEventChoice(myIdx, ch.id);
+    };
+    actions.appendChild(btn);
+  });
+  els.arenaNode.appendChild(actions);
 }
 
 function showPileViewer(title, subtitle, cardList) {
@@ -2017,17 +2578,188 @@ function showEndModal(title, subtitle) {
     els.modalCustom.appendChild(waitMsg);
   } else {
     const restartBtn = document.createElement("button");
-    restartBtn.className = "modal-btn";
+    restartBtn.className = "modal-btn modal-btn-green";
     restartBtn.textContent = "go again";
     restartBtn.onclick = startNewRun;
     els.modalActions.appendChild(restartBtn);
+
+    if (net.mode === "solo") {
+      const menuBtn = document.createElement("button");
+      menuBtn.className = "modal-btn";
+      menuBtn.textContent = "title menu";
+      menuBtn.onclick = () => {
+        closeModal();
+        showTitleScreen();
+      };
+      els.modalActions.appendChild(menuBtn);
+    }
   }
 
   els.modalOverlay.classList.remove("hidden");
 }
 
+function showSupportPickModal() {
+  const sp = state.pendingSupportPick;
+  if (!sp) return;
+  const p = state.players[sp.playerIdx];
+  const cardObj = p && p.hand ? p.hand[sp.handIndex] : null;
+  if (!p || !cardObj) {
+    state.pendingSupportPick = null;
+    closeModal();
+    return;
+  }
+  const canPick = net.mode === "solo" || sp.playerIdx === net.myPlayerIdx;
+  const def = CARD_LIBRARY[cardObj.id];
+  const lvl = cardObj.level || 1;
+  const plus = lvl > 1 ? ` +${lvl - 1}` : "";
+
+  state.modalMode = "support";
+  const box = els.modalOverlay.querySelector(".modal-box");
+  if (box) box.classList.add("dual-split");
+
+  els.modalTitle.textContent = "";
+  els.modalSubtitle.textContent = "";
+  els.modalCustom.innerHTML = "";
+  els.modalCards.innerHTML = "";
+  els.modalActions.innerHTML = "";
+
+  const wrap = document.createElement("div");
+  wrap.className = "dual-modal-stack";
+
+  const allyBox = document.createElement("div");
+  allyBox.className = "support-ally-modal";
+  allyBox.innerHTML = `<h2>${def.name}${plus}</h2>
+    <p>${canPick ? "pick who receives this effect:" : `watching ${p.name} choose a target...`}</p>`;
+
+  const allyRow = document.createElement("div");
+  allyRow.className = "lobby-list";
+  state.players.forEach((pl, idx) => {
+    if (pl.hp <= 0 || pl.disconnected) return;
+    const isSelf = idx === sp.playerIdx;
+    const btn = document.createElement("button");
+    btn.className = `modal-btn ${isSelf ? "modal-btn-green" : "modal-btn-blue"}`;
+    btn.textContent = `${pl.name}${isSelf ? " (you)" : ""} • ${pl.hp}/${pl.maxHp} HP`;
+    if (!canPick) btn.disabled = true;
+    else {
+      btn.onclick = () => {
+        if (net.mode === "client") sendClientAction({ action: "pickSupportTarget", side: "player", targetIdx: idx });
+        else applySupportTarget(sp.playerIdx, "player", idx);
+      };
+    }
+    allyRow.appendChild(btn);
+  });
+  allyBox.appendChild(allyRow);
+
+  if (canPick) {
+    const cancelWrap = document.createElement("div");
+    cancelWrap.className = "support-cancel-row";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.className = "modal-btn";
+    cancelBtn.textContent = "cancel";
+    cancelBtn.onclick = () => {
+      if (net.mode === "client") sendClientAction({ action: "cancelSupportPick" });
+      else cancelSupportPick(sp.playerIdx);
+    };
+    cancelWrap.appendChild(cancelBtn);
+    allyBox.appendChild(cancelWrap);
+  }
+  wrap.appendChild(allyBox);
+
+  const aliveE = state.enemies.map((e, i) => ({ e, i })).filter((x) => x.e.hp > 0);
+  if (aliveE.length > 0) {
+    const enBox = document.createElement("div");
+    enBox.className = "support-enemy-modal";
+    enBox.innerHTML = `<h3>...or use it on an enemy?</h3>`;
+    const enRow = document.createElement("div");
+    enRow.className = "lobby-list";
+    aliveE.forEach(({ e, i }) => {
+      const tmpl = ENEMY_TYPES[e.typeId] || {};
+      const btn = document.createElement("button");
+      btn.className = "modal-btn modal-btn-red support-en-btn";
+      btn.textContent = `${tmpl.name || e.typeId} (${e.hp}/${e.maxHp} HP)`;
+      if (!canPick) btn.disabled = true;
+      else {
+        btn.onclick = () => {
+          if (net.mode === "client") sendClientAction({ action: "pickSupportTarget", side: "enemy", targetIdx: i });
+          else applySupportTarget(sp.playerIdx, "enemy", i);
+        };
+      }
+      enRow.appendChild(btn);
+    });
+    enBox.appendChild(enRow);
+    wrap.appendChild(enBox);
+  }
+
+  els.modalCustom.appendChild(wrap);
+  els.modalOverlay.classList.remove("hidden");
+}
+
+function showSurrenderModal() {
+  const sr = state.pendingSurrender;
+  if (!sr) return;
+  const enemy = state.enemies[sr.enemyIdx];
+  const tmpl = enemy ? ENEMY_TYPES[enemy.typeId] || {} : {};
+  const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
+  const myVote = sr.votes[myIdx];
+
+  state.modalMode = "surrender";
+  const box = els.modalOverlay.querySelector(".modal-box");
+  if (box) box.classList.remove("dual-split");
+
+  els.modalTitle.textContent = `${(tmpl.name || "ENEMY").toUpperCase()} SURRENDERS!`;
+  els.modalSubtitle.textContent =
+    state.players.length > 1
+      ? "majority vote decides (host = 2 votes)"
+      : "let them run away (+12 le coin) or show no mercy?";
+  els.modalCustom.innerHTML = "";
+  els.modalCards.innerHTML = "";
+  els.modalActions.innerHTML = "";
+
+  const card = document.createElement("div");
+  card.className = "surrender-box";
+  card.innerHTML = `<div class="surrender-plea">"${sr.plea}"</div>
+    <div class="surrender-meta">${tmpl.name || "Enemy"} • ${enemy ? `${enemy.hp}/${enemy.maxHp} HP` : ""}</div>`;
+
+  const voteRow = document.createElement("div");
+  voteRow.className = "lobby-list";
+  Object.keys(sr.votes).forEach((k) => {
+    const idx = Number(k);
+    const pl = state.players[idx];
+    if (!pl || pl.disconnected) return;
+    const tag = document.createElement("span");
+    tag.className = "vote-tag";
+    const w = idx === 0 && state.players.length > 1 ? " (2x)" : "";
+    tag.textContent = `${pl.name}${w}: ${sr.votes[k] === "spare" ? "SPARE" : "NO MERCY"}`;
+    voteRow.appendChild(tag);
+  });
+  if (voteRow.children.length > 0) card.appendChild(voteRow);
+  els.modalCustom.appendChild(card);
+
+  const spareBtn = document.createElement("button");
+  spareBtn.className = `modal-btn modal-btn-green${myVote === "spare" ? " vote-picked" : ""}`;
+  spareBtn.textContent = "SPARE THEM (+12 le coin)";
+  spareBtn.onclick = () => {
+    if (net.mode === "client") sendClientAction({ action: "voteSurrender", vote: "spare" });
+    else applySurrenderVote(myIdx, "spare");
+  };
+
+  const fightBtn = document.createElement("button");
+  fightBtn.className = `modal-btn modal-btn-red${myVote === "fight" ? " vote-picked" : ""}`;
+  fightBtn.textContent = "NO MERCY";
+  fightBtn.onclick = () => {
+    if (net.mode === "client") sendClientAction({ action: "voteSurrender", vote: "fight" });
+    else applySurrenderVote(myIdx, "fight");
+  };
+
+  els.modalActions.appendChild(spareBtn);
+  els.modalActions.appendChild(fightBtn);
+  els.modalOverlay.classList.remove("hidden");
+}
+
 function closeModal() {
   state.modalMode = null;
+  const box = els.modalOverlay.querySelector(".modal-box");
+  if (box) box.classList.remove("dual-split");
   els.modalOverlay.classList.add("hidden");
   emitHover(null);
 }

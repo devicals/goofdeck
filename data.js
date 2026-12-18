@@ -12,8 +12,12 @@ function previewAtk(player, baseDmg, target, isModal, ignoreEmbarrassed = false)
   if (isModal || !player) return { val: baseDmg, base: baseDmg };
   let val = baseDmg + (player.statuses ? player.statuses.annoyedAtk : 0);
   if (hasRelic(player, "brass_knuckles")) val += 2;
+  if (player.fightPowers && player.fightPowers.pyramidScheme > 0) {
+    val += player.fightPowers.pyramidScheme;
+  }
   if (!ignoreEmbarrassed && player.statuses && player.statuses.embarrassed > 0) {
-    val -= 1;
+    if (player.classId === "drunkard") val += 3;
+    else val -= 1;
   }
   val = Math.max(0, val);
   if (target && target.hp > 0 && target.statuses && target.statuses.oiled > 0 && val > 0) {
@@ -47,14 +51,55 @@ function getAoePreviewTarget(ctx) {
   return null;
 }
 
+const ACT_THEMES = [
+  {
+    act: 1,
+    name: "2AM CARPARK",
+    subtitle: "behind the coles",
+    bgImage: "webp/bg_stage1.webp",
+    themeClass: "theme-act1"
+  },
+  {
+    act: 2,
+    name: "MALL FOOD COURT",
+    subtitle: "peak lunch chaos",
+    bgImage: "webp/bg_stage2.webp",
+    themeClass: "theme-act2"
+  },
+  {
+    act: 3,
+    name: "THE TAX OFFICE",
+    subtitle: "audit pending...",
+    bgImage: "webp/bg_stage3.webp",
+    themeClass: "theme-act3"
+  },
+  {
+    act: 4,
+    name: "ENDLESS FEVER DREAM",
+    subtitle: "how are u still alive",
+    bgImage: "webp/bg_stage3.webp",
+    themeClass: "theme-act4"
+  }
+];
+
+function getActInfo(waveNum) {
+  const actNum = Math.floor((Math.max(1, waveNum) - 1) / 7) + 1;
+  const idx = Math.min(ACT_THEMES.length - 1, actNum - 1);
+  return { ...ACT_THEMES[idx], act: actNum };
+}
+
 const CLASS_LIBRARY = {
   goofball: {
     id: "goofball",
     name: "The Goofball",
+    emoji: "🤪",
+    portrait: "webp/class_goofball.webp",
     hp: 40,
     bux: 30,
     bullets: 1,
     desc: "balanced starter deck, 1 bullet loaded & 1 random relic.",
+    passiveName: "Beginner's Luck",
+    passiveDesc: "every 3rd fight won randomly upgrades (+1) a card in your deck.",
     debuff: "",
     deck: ["stick", "stick", "punch", "punch", "slap", "stone", "shield", "shield", "bandaids"],
     relic: null,
@@ -63,10 +108,14 @@ const CLASS_LIBRARY = {
   gunslinger: {
     id: "gunslinger",
     name: "The Gunslinger",
+    emoji: "🤠",
+    portrait: "webp/class_gunslinger.webp",
     hp: 26,
     bux: 15,
     bullets: 2,
     desc: "2 bullets loaded & Speedloader relic.",
+    passiveName: "Quickdraw",
+    passiveDesc: "landing a gun shot grants +5 block & 30% chance to keep the bullet.",
     debuff: "fragile: only 26 max HP & no starter heal.",
     deck: ["stick", "punch", "slap", "slap", "pocket_lint", "shield", "shield", "trash_lid"],
     relic: "speedloader",
@@ -75,10 +124,14 @@ const CLASS_LIBRARY = {
   scammer: {
     id: "scammer",
     name: "The Scammer",
+    emoji: "🕶️",
+    portrait: "webp/class_scammer.webp",
     hp: 32,
     bux: 55,
     bullets: 0,
     desc: "55 le coin, Coupon Book, fake ID, fake bill & tax evasion.",
+    passiveName: "Side Hustle",
+    passiveDesc: "gain +4 le coin whenever you stun, poison, or oil an enemy.",
     debuff: "wanted: 0 bullets, weak attacks & enemies start annoyed.",
     deck: ["slap", "slap", "fake_employee_id", "fake_bill", "wallet", "tax_evasion", "shield", "shield", "bandaids"],
     relic: "vip_card",
@@ -87,10 +140,14 @@ const CLASS_LIBRARY = {
   gremlin: {
     id: "gremlin",
     name: "The Gremlin",
+    emoji: "👺",
+    portrait: "webp/class_gremlin.webp",
     hp: 32,
     bux: 20,
     bullets: 1,
     desc: "Leaky Battery, onions, poison, oilrina & matchstick.",
+    passiveName: "Chaos Goblin",
+    passiveDesc: "whenever a card vanishes or hurts you, deal 4 dmg to a random enemy.",
     debuff: "chaotic: 2x hot potato in deck & no starter heal.",
     deck: ["slap", "slap", "onion", "onion", "poison", "oilrina", "matchstick", "hot_potato", "hot_potato"],
     relic: "toxic_barrel",
@@ -99,10 +156,14 @@ const CLASS_LIBRARY = {
   drunkard: {
     id: "drunkard",
     name: "The Drunkard",
+    emoji: "🍺",
+    portrait: "webp/class_drunkard.webp",
     hp: 44,
     bux: 15,
     bullets: 0,
     desc: "44 max HP, Backup Grip, vodka, tea, energy drink & kebab.",
+    passiveName: "Liquid Courage",
+    passiveDesc: "while embarrassed, your attacks deal +3 bonus dmg instead of -1.",
     debuff: "hungover: 0 bullets & start every fight embarrassed.",
     deck: ["punch", "punch", "vodka", "drink", "british_tea", "mystery_kebab", "trash_lid", "shield", "bandaids"],
     relic: "hollow_points",
@@ -334,11 +395,12 @@ const CARD_LIBRARY = {
     cost: 1,
     rarity: "special",
     retain: true,
+    fallbackEmoji: "🔫",
     getImage: (player) => {
       if (player.gunBluePos > 0 && player.gunBullets > 0) {
-        return `images/gun_${player.gunBullets}b${player.gunBluePos}.png`;
+        return `webp/gun_${player.gunBullets}b${player.gunBluePos}.webp`;
       }
-      return `images/gun_${player.gunBullets}.png`;
+      return `webp/gun_${player.gunBullets}.webp`;
     },
     getDesc: (lvl, p) => {
       if (!p) {
@@ -360,7 +422,8 @@ const CARD_LIBRARY = {
     name: "1 single bullet",
     cost: 0,
     rarity: "rare",
-    image: "images/gun_ammo.png",
+    image: "webp/gun_ammo.webp",
+    fallbackEmoji: "🟡",
     getDesc: (lvl) => `RARE: loads +${lvl} bullet into the gun. consumed on use.`
   },
 
@@ -369,7 +432,8 @@ const CARD_LIBRARY = {
     name: "blue bullet",
     cost: 2,
     rarity: "rare",
-    image: "images/gun_ammo_blue.png",
+    image: "webp/gun_ammo_blue.webp",
+    fallbackEmoji: "🔵",
     getDesc: () => "ULTRA RARE: loads 1 blue bullet (max 1 in gun). if fired, one-shots ALL enemies!"
   },
 
@@ -378,7 +442,7 @@ const CARD_LIBRARY = {
     name: "slap",
     cost: 0,
     rarity: "common",
-    image: "images/slap.png",
+    image: "webp/slap.webp",
     damage: 2,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 2 * lvl, ctx.target, ctx.isModal);
@@ -391,7 +455,7 @@ const CARD_LIBRARY = {
     name: "punch",
     cost: 1,
     rarity: "common",
-    image: "images/punch.png",
+    image: "webp/punch.webp",
     damage: 4,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 4 * lvl, ctx.target, ctx.isModal);
@@ -404,7 +468,7 @@ const CARD_LIBRARY = {
     name: "stick",
     cost: 1,
     rarity: "common",
-    image: "images/stick.png",
+    image: "webp/stick.webp",
     damage: 5,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 5 * lvl, ctx.target, ctx.isModal);
@@ -417,7 +481,7 @@ const CARD_LIBRARY = {
     name: "stone",
     cost: 1,
     rarity: "common",
-    image: "images/stone.png",
+    image: "webp/stone.webp",
     damage: 7,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 7 * lvl, ctx.target, ctx.isModal);
@@ -430,7 +494,7 @@ const CARD_LIBRARY = {
     name: "baton",
     cost: 1,
     rarity: "common",
-    image: "images/baton.png",
+    image: "webp/baton.webp",
     damage: 6,
     getDesc: (lvl, p, ctx = {}) => {
       const bonus = !ctx.isModal && ctx.target && ctx.target.statuses && ctx.target.statuses.stunned > 0 ? 3 * lvl : 0;
@@ -444,7 +508,7 @@ const CARD_LIBRARY = {
     name: "brick",
     cost: 1,
     rarity: "common",
-    image: "images/brick.png",
+    image: "webp/brick.webp",
     damage: 8,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 8 * lvl, ctx.target, ctx.isModal);
@@ -457,7 +521,7 @@ const CARD_LIBRARY = {
     name: "crowbar",
     cost: 1,
     rarity: "common",
-    image: "images/crowbar.png",
+    image: "webp/crowbar.webp",
     damage: 5,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 5 * lvl, ctx.target, ctx.isModal);
@@ -470,7 +534,7 @@ const CARD_LIBRARY = {
     name: "matchstick",
     cost: 1,
     rarity: "uncommon",
-    image: "images/matchstick.png",
+    image: "webp/matchstick.webp",
     damage: 5,
     getDesc: (lvl, p, ctx = {}) => {
       const isOiled = !ctx.isModal && ctx.target && ctx.target.statuses && ctx.target.statuses.oiled > 0;
@@ -484,7 +548,7 @@ const CARD_LIBRARY = {
     name: "slipper",
     cost: 1,
     rarity: "uncommon",
-    image: "images/slipper.png",
+    image: "webp/slipper.webp",
     damage: 7,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 7 * lvl, ctx.target, ctx.isModal);
@@ -497,7 +561,8 @@ const CARD_LIBRARY = {
     name: "pocket lint",
     cost: 0,
     rarity: "common",
-    image: "images/pocket_lint.png",
+    image: "webp/pocket_lint.webp",
+    damage: 1,
     getDesc: (lvl, p, ctx = {}) => {
       const dmg = previewAtk(p, 1 * lvl, ctx.target, ctx.isModal);
       const blk = previewBlk(p, 2 * lvl, ctx.isModal);
@@ -510,7 +575,8 @@ const CARD_LIBRARY = {
     name: "adrenaline shot",
     cost: 0,
     rarity: "uncommon",
-    image: "images/adrenaline.png",
+    vanish: true,
+    image: "webp/adrenaline.webp",
     getDesc: (lvl) => `gain +${lvl} nrg & draw ${1 + lvl} cards. vanishes for this fight.`
   },
 
@@ -519,7 +585,8 @@ const CARD_LIBRARY = {
     name: "card trick",
     cost: 1,
     rarity: "uncommon",
-    image: "images/card_trick.png",
+    damage: 4,
+    image: "webp/card_trick.webp",
     getDesc: (lvl, p, ctx = {}) => {
       const zeroCount = !ctx.isModal && p && p.hand ? p.hand.filter((c) => getEffectiveCardCost(p, c) === 0).length : 0;
       const perHit = previewAtk(p, 4 * lvl, ctx.target, ctx.isModal);
@@ -534,7 +601,8 @@ const CARD_LIBRARY = {
     name: "tax evasion",
     cost: 1,
     rarity: "uncommon",
-    image: "images/tax_evasion.png",
+    vanish: true,
+    image: "webp/tax_evasion.webp",
     block: 4,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewBlk(p, 4 * lvl, ctx.isModal);
@@ -547,7 +615,7 @@ const CARD_LIBRARY = {
     name: "reverse card",
     cost: 1,
     rarity: "rare",
-    image: "images/uno_reverse.png",
+    image: "webp/uno_reverse.webp",
     getDesc: (lvl, p, ctx = {}) => {
       const inc = !ctx.isModal && ctx.target && ctx.target.nextMoves && ctx.target.nextMoves[0] && !ctx.target.nextMoves[0].isTaxBill
         ? (ctx.target.nextMoves[0].dmg + ctx.target.statuses.annoyedAtk) * (ctx.target.doubleNextAttack ? 2 : 1)
@@ -564,7 +632,7 @@ const CARD_LIBRARY = {
     name: "trash can lid",
     cost: 1,
     rarity: "common",
-    image: "images/trash_lid.png",
+    image: "webp/trash_lid.webp",
     block: 9,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewBlk(p, 9 * lvl, ctx.isModal);
@@ -578,7 +646,8 @@ const CARD_LIBRARY = {
     cost: 1,
     rarity: "uncommon",
     aoe: true,
-    image: "images/flashbang.png",
+    vanish: true,
+    image: "webp/flashbang.webp",
     getDesc: (lvl) => `stun ALL enemies for ${lvl} turn, but become embarrassed for 1 turn. vanishes for this fight.`
   },
 
@@ -587,7 +656,7 @@ const CARD_LIBRARY = {
     name: "biohazard",
     cost: 2,
     rarity: "rare",
-    image: "images/biohazard.png",
+    image: "webp/biohazard.webp",
     damage: 4,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 4 * lvl, ctx.target, ctx.isModal);
@@ -600,7 +669,7 @@ const CARD_LIBRARY = {
     name: "curse of ra",
     cost: 1,
     rarity: "rare",
-    image: "images/curse_of_ra.png",
+    image: "webp/curse_of_ra.webp",
     getDesc: (lvl) => `RARE: apply ${3 * lvl} oiled & ${3 * lvl} poison to target enemy.`
   },
 
@@ -609,7 +678,7 @@ const CARD_LIBRARY = {
     name: "tap water",
     cost: 1,
     rarity: "common",
-    image: "images/tap_water.png",
+    image: "webp/tap_water.webp",
     heal: 4,
     getDesc: (lvl) => `heal ${4 * lvl} hp & cure poison.`
   },
@@ -619,7 +688,7 @@ const CARD_LIBRARY = {
     name: "ice pack",
     cost: 1,
     rarity: "common",
-    image: "images/ice_pack.png",
+    image: "webp/ice_pack.webp",
     heal: 5,
     block: 4,
     getDesc: (lvl, p, ctx = {}) => {
@@ -633,7 +702,7 @@ const CARD_LIBRARY = {
     name: "mystery kebab",
     cost: 1,
     rarity: "uncommon",
-    image: "images/mystery_kebab.png",
+    image: "webp/mystery_kebab.webp",
     heal: 11,
     getDesc: (lvl) => `heal ${11 * lvl} hp, 25% chance to get poisoned for 2 turns.`
   },
@@ -643,7 +712,7 @@ const CARD_LIBRARY = {
     name: "pizza slice",
     cost: 1,
     rarity: "uncommon",
-    image: "images/pizza_slice.png",
+    image: "webp/pizza_slice.webp",
     heal: 6,
     block: 3,
     getDesc: (lvl, p, ctx = {}) => {
@@ -657,7 +726,7 @@ const CARD_LIBRARY = {
     name: "taser",
     cost: 1,
     rarity: "uncommon",
-    image: "images/taser.png",
+    image: "webp/taser.webp",
     damage: 4,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 4 * lvl, ctx.target, ctx.isModal);
@@ -670,7 +739,7 @@ const CARD_LIBRARY = {
     name: "suspicious vial",
     cost: 1,
     rarity: "uncommon",
-    image: "images/poison.png",
+    image: "webp/poison.webp",
     getDesc: (lvl) => `apply ${3 * lvl} poison to enemy (deals 2 dmg per turn).`
   },
 
@@ -679,7 +748,7 @@ const CARD_LIBRARY = {
     name: "smoke grenade",
     cost: 1,
     rarity: "uncommon",
-    image: "images/smoke_grenade.png",
+    image: "webp/smoke_grenade.webp",
     block: 7,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewBlk(p, 7 * lvl, ctx.isModal);
@@ -693,7 +762,7 @@ const CARD_LIBRARY = {
     cost: 3,
     rarity: "rare",
     aoe: true,
-    image: "images/rocket_launcher.png",
+    image: "webp/rocket_launcher.webp",
     damage: 18,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 18 * lvl, getAoePreviewTarget(ctx), ctx.isModal);
@@ -706,7 +775,7 @@ const CARD_LIBRARY = {
     name: "shield",
     cost: 1,
     rarity: "common",
-    image: "images/shield.png",
+    image: "webp/shield.webp",
     block: 7,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewBlk(p, 7 * lvl, ctx.isModal);
@@ -719,7 +788,7 @@ const CARD_LIBRARY = {
     name: "expired band-aids",
     cost: 1,
     rarity: "common",
-    image: "images/bandaid.png",
+    image: "webp/bandaid.webp",
     heal: 5,
     getDesc: (lvl) => `heal ${5 * lvl} hp.`
   },
@@ -729,7 +798,7 @@ const CARD_LIBRARY = {
     name: "bulk toilet paper",
     cost: 1,
     rarity: "uncommon",
-    image: "images/toilet_paper.png",
+    image: "webp/toilet_paper.webp",
     heal: 3,
     getDesc: (lvl, p, ctx = {}) => {
       if (!ctx.isModal && p && p.hand) {
@@ -745,7 +814,7 @@ const CARD_LIBRARY = {
     name: "team toilet paper pack",
     cost: 2,
     rarity: "uncommon",
-    image: "images/giveteam_toilet_paper_pack.png",
+    image: "webp/giveteam_toilet_paper_pack.webp",
     heal: 5,
     getDesc: (lvl, p, ctx = {}) => {
       const amt = !ctx.isModal && p && p.hand ? (3 + p.hand.length) * lvl : 5 * lvl;
@@ -758,7 +827,7 @@ const CARD_LIBRARY = {
     name: "stolen lunch",
     cost: 1,
     rarity: "uncommon",
-    image: "images/lunchbox.png",
+    image: "webp/lunchbox.webp",
     heal: 7,
     getDesc: (lvl) => `heal ${7 * lvl} hp. in multiplayer, 25% chance a teammate steals it and heals instead.`
   },
@@ -768,7 +837,7 @@ const CARD_LIBRARY = {
     name: "share heal potion",
     cost: 1,
     rarity: "uncommon",
-    image: "images/giveteammate_heal_potion.png",
+    image: "webp/giveteammate_heal_potion.webp",
     heal: 9,
     getDesc: (lvl) => `heal a teammate for ${9 * lvl} hp (or yourself ${7 * lvl} hp in solo).`
   },
@@ -778,7 +847,7 @@ const CARD_LIBRARY = {
     name: "ultra comfy bed",
     cost: 2,
     rarity: "uncommon",
-    image: "images/ultra_comfy_bed.png",
+    image: "webp/ultra_comfy_bed.webp",
     heal: 12,
     getDesc: (lvl) => `heal ${12 * lvl} hp, but become stunned for 1 turn.`
   },
@@ -788,7 +857,7 @@ const CARD_LIBRARY = {
     name: "british tea",
     cost: 1,
     rarity: "uncommon",
-    image: "images/british_tea.png",
+    image: "webp/british_tea.webp",
     heal: 7,
     getDesc: (lvl) => `heal ${7 * lvl} hp & draw ${lvl} card, but become embarrassed for 1 turn.`
   },
@@ -798,7 +867,7 @@ const CARD_LIBRARY = {
     name: "duct tape",
     cost: 1,
     rarity: "uncommon",
-    image: "images/tape.png",
+    image: "webp/tape.webp",
     getDesc: (lvl) => `combine 2 of the same non-taped card in hand into 1 upgraded (+${lvl}) card in your draw deck.`
   },
 
@@ -807,7 +876,7 @@ const CARD_LIBRARY = {
     name: "expired energy drink",
     cost: 0,
     rarity: "uncommon",
-    image: "images/energy_drink.png",
+    image: "webp/energy_drink.webp",
     getDesc: (lvl) => `gain ${1 + lvl} nrg now & +1 max nrg this fight. take 2 dmg, -3 nrg next turn, poisoned 1.`
   },
 
@@ -816,7 +885,7 @@ const CARD_LIBRARY = {
     name: "share energy drink",
     cost: 0,
     rarity: "uncommon",
-    image: "images/giveteammate_energy_drink.png",
+    image: "webp/giveteammate_energy_drink.webp",
     getDesc: (lvl) => `give a teammate +${1 + lvl} nrg next turn & draw 1 (solo: +${1 + lvl} nrg now, -1 next).`
   },
 
@@ -825,7 +894,7 @@ const CARD_LIBRARY = {
     name: "cheap vodka",
     cost: 1,
     rarity: "uncommon",
-    image: "images/vodka.png",
+    image: "webp/vodka.webp",
     block: 6,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewBlk(p, 6 * lvl, ctx.isModal);
@@ -838,7 +907,7 @@ const CARD_LIBRARY = {
     name: "6-pack vodka",
     cost: 2,
     rarity: "rare",
-    image: "images/giveteam_6pack_vodka.png",
+    image: "webp/giveteam_6pack_vodka.webp",
     block: 6,
     getDesc: (lvl) => `give ALL players +${5 * lvl} block & annoyed for ${2 * lvl} turns.`
   },
@@ -848,7 +917,7 @@ const CARD_LIBRARY = {
     name: "fake employee id",
     cost: 1,
     rarity: "uncommon",
-    image: "images/fake_employee_id.png",
+    image: "webp/fake_employee_id.webp",
     block: 5,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewBlk(p, 5 * lvl, ctx.isModal);
@@ -861,7 +930,7 @@ const CARD_LIBRARY = {
     name: "counterfeit $100 bill",
     cost: 1,
     rarity: "uncommon",
-    image: "images/fake_bill.png",
+    image: "webp/fake_bill.webp",
     getDesc: (lvl) => `enemy skips ${lvl} turn (rare chance to leave). 3 turns later they get 2x next atk.`
   },
 
@@ -870,7 +939,7 @@ const CARD_LIBRARY = {
     name: "stolen wallet",
     cost: 1,
     rarity: "uncommon",
-    image: "images/wallet.png",
+    image: "webp/wallet.webp",
     getDesc: (lvl) => `draw ${lvl} card. if common, gain annoyed for 2 turns (+1 atk each turn).`
   },
 
@@ -880,7 +949,7 @@ const CARD_LIBRARY = {
     cost: 1,
     rarity: "uncommon",
     retain: true,
-    image: "images/hot_potato.png",
+    image: "webp/hot_potato.webp",
     getDesc: (lvl) => `stays in hand; take ${2 * lvl} dmg at turn end if held. play to pass it to enemy.`
   },
 
@@ -889,7 +958,7 @@ const CARD_LIBRARY = {
     name: "snatch",
     cost: 2,
     rarity: "rare",
-    image: "images/snatch.png",
+    image: "webp/snatch.webp",
     getDesc: (lvl, player) => {
       const base = player ? Math.max(1, 55 - player.snatchUsesThisFight * 5) : 55;
       const pct = Math.min(100, base + (lvl - 1) * 15);
@@ -902,7 +971,7 @@ const CARD_LIBRARY = {
     name: "onions",
     cost: 1,
     rarity: "common",
-    image: "images/onion.png",
+    image: "webp/onion.webp",
     damage: 4,
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 4 * lvl, ctx.target, ctx.isModal);
@@ -915,7 +984,8 @@ const CARD_LIBRARY = {
     name: "forgot the sunscreen",
     cost: 1,
     rarity: "uncommon",
-    image: "images/sunscreen.png",
+    damage: 4,
+    image: "webp/sunscreen.webp",
     getDesc: (lvl, p, ctx = {}) => {
       const blk = previewBlk(p, 7 * lvl, ctx.isModal, true);
       const dmg = previewAtk(p, 4 * lvl, ctx.target, ctx.isModal, true);
@@ -928,7 +998,7 @@ const CARD_LIBRARY = {
     name: "oilrina",
     cost: 1,
     rarity: "uncommon",
-    image: "images/oilrina.png",
+    image: "webp/oilrina.webp",
     getDesc: (lvl) => `cover enemy in oil for ${2 * lvl} turns (+2 dmg taken per hit). draw 1 card.`
   },
 
@@ -937,7 +1007,8 @@ const CARD_LIBRARY = {
     name: "very bald",
     cost: 1,
     rarity: "uncommon",
-    image: "images/bald.png",
+    damage: 3,
+    image: "webp/bald.webp",
     getDesc: (lvl, p, ctx = {}) => {
       const s = previewAtk(p, 3 * lvl, ctx.target, ctx.isModal);
       return `blinding glare. stun enemy for ${lvl} turn and deal ${fmtStat(s, ctx.html)} dmg.`;
@@ -949,7 +1020,7 @@ const CARD_LIBRARY = {
     name: "mirror mask",
     cost: 1,
     rarity: "uncommon",
-    image: "images/impersonate.png",
+    image: "webp/impersonate.webp",
     getDesc: (lvl) => `copy ${lvl} random non-gun card in hand (or draw 1 if empty).`
   },
 
@@ -959,7 +1030,9 @@ const CARD_LIBRARY = {
     cost: 2,
     rarity: "rare",
     aoe: true,
-    image: "images/owner_10s.png",
+    vanish: true,
+    damage: 10,
+    image: "webp/owner_10s.webp",
     getDesc: (lvl, p, ctx = {}) => {
       const dmg = previewAtk(p, 10 * lvl, getAoePreviewTarget(ctx), ctx.isModal);
       const blk = previewBlk(p, 7 * lvl, ctx.isModal);
@@ -972,7 +1045,8 @@ const CARD_LIBRARY = {
     name: "the squad",
     cost: 2,
     rarity: "rare",
-    image: "images/polycule.png",
+    damage: 3,
+    image: "webp/polycule.webp",
     getDesc: (lvl, p, ctx = {}) => {
       const hit = previewAtk(p, 3 * lvl, ctx.target, ctx.isModal);
       const total = { val: hit.val * 5, base: hit.base * 5 };
@@ -986,10 +1060,150 @@ const CARD_LIBRARY = {
     cost: 1,
     rarity: "rare",
     aoe: true,
-    image: "images/vc_killer.png",
+    damage: 5,
+    image: "webp/vc_killer.webp",
     getDesc: (lvl, p, ctx = {}) => {
       const dmg = previewAtk(p, 5 * lvl, getAoePreviewTarget(ctx), ctx.isModal);
       return `deal ${fmtStat(dmg, ctx.html)} dmg to ALL enemies. chance for enemies to instantly dip (higher if low hp).`;
+    }
+  },
+
+  bunnings_snag: {
+    id: "bunnings_snag",
+    name: "bunnings snag",
+    cost: 1,
+    rarity: "uncommon",
+    power: true,
+    vanish: true,
+    heal: 4,
+    image: "webp/bunnings_snag.webp",
+    fallbackEmoji: "🌭",
+    getDesc: (lvl) => `POWER: heal ${4 * lvl} hp. for this fight, whenever you heal in combat deal ${4 * lvl} dmg to a random enemy.`
+  },
+
+  tinfoil_hat: {
+    id: "tinfoil_hat",
+    name: "tin foil hat",
+    cost: 1,
+    rarity: "uncommon",
+    power: true,
+    vanish: true,
+    image: "webp/tinfoil_hat.webp",
+    fallbackEmoji: "🛸",
+    getDesc: (lvl) => `POWER: for this fight, gain +${3 * lvl} block at turn end & immune to stunned/embarrassed.`
+  },
+
+  pyramid_scheme: {
+    id: "pyramid_scheme",
+    name: "pyramid scheme",
+    cost: 1,
+    rarity: "rare",
+    power: true,
+    vanish: true,
+    image: "webp/pyramid_scheme.webp",
+    fallbackEmoji: "🔺",
+    getDesc: (lvl) => `RARE POWER: for this fight, all attacks gain +${lvl} dmg and +${3 * lvl} le coin on play.`
+  },
+
+  bribe: {
+    id: "bribe",
+    name: "bribe",
+    cost: 1,
+    rarity: "uncommon",
+    damage: 14,
+    image: "webp/bribe.webp",
+    fallbackEmoji: "💵",
+    getDesc: (lvl, p, ctx = {}) => {
+      const canPay = !p || p.bux >= 15;
+      const base = canPay ? 14 * lvl : 4 * lvl;
+      const s = previewAtk(p, base, ctx.target, ctx.isModal);
+      return `spend 15 le coin to deal ${fmtStat(s, ctx.html)} dmg & stun ${lvl} turn (if broke, ${4 * lvl} dmg).`;
+    }
+  },
+
+  clown_makeup: {
+    id: "clown_makeup",
+    name: "clown makeup",
+    cost: 1,
+    rarity: "uncommon",
+    block: 8,
+    image: "webp/clown_makeup.webp",
+    fallbackEmoji: "🤡",
+    getDesc: (lvl, p, ctx = {}) => {
+      const blk = previewBlk(p, 8 * lvl, ctx.isModal);
+      return `become embarrassed, draw 2 cards, gain ${fmtStat(blk, ctx.html)} block & ${2 * lvl} annoyed.`;
+    }
+  },
+
+  shopping_cart: {
+    id: "shopping_cart",
+    name: "runaway trolley",
+    cost: 2,
+    rarity: "rare",
+    aoe: true,
+    damage: 12,
+    image: "webp/shopping_cart.webp",
+    fallbackEmoji: "🛒",
+    getDesc: (lvl, p, ctx = {}) => {
+      const s = previewAtk(p, 12 * lvl, getAoePreviewTarget(ctx), ctx.isModal);
+      return `RARE: strip ${6 * lvl} block & deal ${fmtStat(s, ctx.html)} dmg to ALL enemies.`;
+    }
+  },
+
+  fire_extinguisher: {
+    id: "fire_extinguisher",
+    name: "fire extinguisher",
+    cost: 1,
+    rarity: "common",
+    block: 8,
+    image: "webp/fire_extinguisher.webp",
+    fallbackEmoji: "🧯",
+    getDesc: (lvl, p, ctx = {}) => {
+      const s = previewBlk(p, 8 * lvl, ctx.isModal, true);
+      return `gain ${fmtStat(s, ctx.html)} block & cure poison/embarrassed. if enemy is oiled, stun ${lvl} turn.`;
+    }
+  },
+
+  parking_ticket: {
+    id: "parking_ticket",
+    name: "parking ticket",
+    cost: 1,
+    rarity: "curse",
+    curse: true,
+    retain: true,
+    vanish: true,
+    image: "webp/parking_ticket.webp",
+    fallbackEmoji: "🎫",
+    getDesc: () => "CURSE: stays in hand. if unplayed at turn end, lose 5 le coin (or 3 hp if broke). play to pay off & vanish."
+  },
+
+  spam_call: {
+    id: "spam_call",
+    name: "spam call",
+    cost: 1,
+    rarity: "curse",
+    curse: true,
+    retain: true,
+    vanish: true,
+    image: "webp/spam_call.webp",
+    fallbackEmoji: "📵",
+    getDesc: () => "CURSE: stays in hand. if unplayed at turn end, take 2 dmg & become embarrassed. play to hang up & vanish."
+  },
+
+  fighter_jet: {
+    id: "fighter_jet",
+    name: "fighter jet",
+    cost: 3,
+    rarity: "rare",
+    aoe: true,
+    vanish: true,
+    damage: 20,
+    image: "webp/fighter_jet.webp",
+    fallbackEmoji: "✈️",
+    getDesc: (lvl, p, ctx = {}) => {
+      const aoe = previewAtk(p, 20 * lvl, getAoePreviewTarget(ctx), ctx.isModal);
+      const crash = previewAtk(p, 12 * lvl, ctx.target, ctx.isModal);
+      return `RARE: ADMM barrage strips ALL block, deals ${fmtStat(aoe, ctx.html)} dmg & stuns ALL, then THROWS THE ENTIRE JET at target for +${fmtStat(crash, ctx.html)} dmg! vanishes.`;
     }
   }
 };
@@ -1009,7 +1223,8 @@ const DROP_BY_RARITY = {
     "ice_pack",
     "shield",
     "bandaids",
-    "onion"
+    "onion",
+    "fire_extinguisher"
   ],
   uncommon: [
     "taser",
@@ -1040,7 +1255,11 @@ const DROP_BY_RARITY = {
     "sunscreen",
     "oilrina",
     "bald",
-    "impersonate"
+    "impersonate",
+    "bunnings_snag",
+    "tinfoil_hat",
+    "bribe",
+    "clown_makeup"
   ],
   rare: [
     "rocket_launcher",
@@ -1051,20 +1270,25 @@ const DROP_BY_RARITY = {
     "vc_killer",
     "uno_reverse",
     "biohazard",
-    "curse_of_ra"
+    "curse_of_ra",
+    "pyramid_scheme",
+    "shopping_cart",
+    "fighter_jet"
   ]
 };
 
 const ENEMY_TYPES = {
   burglar: {
     id: "burglar",
+    name: "Burglar",
+    emoji: "🥷",
     tier: 1,
     maxHp: 12,
     startBlock: 0,
     attacksPerPlayer: 1,
     leaveChance: 0.10,
     trait: "burglar: pickpocket steals up to 5 le coin if unblocked.",
-    image: "images/enemy_burglar.png",
+    image: "webp/enemy_burglar.webp",
     introLines: ["hand over le coin", "nice deck u got there", "onions", "empty your pockets"],
     hurtLines: ["ow wtf", "bro chill", "my loot sack!!"],
     moves: [
@@ -1075,13 +1299,15 @@ const ENEMY_TYPES = {
 
   racoon: {
     id: "racoon",
+    name: "Racoon",
+    emoji: "🦝",
     tier: 1,
     maxHp: 10,
     startBlock: 0,
     attacksPerPlayer: 2,
     leaveChance: 0.14,
     trait: "racoon: attacks twice per turn. 10% chance per hit to steal a card.",
-    image: "images/enemy_racoon.png",
+    image: "webp/enemy_racoon.webp",
     introLines: ["*hisses in trash*", "*rummages loudly*", "give me ur shinies", "onions"],
     hurtLines: ["*angry chittering*", "HISS", "hey!!"],
     moves: [
@@ -1092,6 +1318,8 @@ const ENEMY_TYPES = {
 
   drunkguy: {
     id: "drunkguy",
+    name: "Drunk Guy",
+    emoji: "🍻",
     tier: 1,
     maxHp: 15,
     startBlock: 0,
@@ -1100,7 +1328,7 @@ const ENEMY_TYPES = {
     hitChance: 0.50,
     tripChance: 0.15,
     trait: "drunk guy: 50% hit chance, 15% chance to trip (-3 hp).",
-    image: "images/enemy_drunkguy.png",
+    image: "webp/enemy_drunkguy.webp",
     introLines: ["*hic* i love u guys", "u lookin at me bro??", "hold my beer"],
     hurtLines: ["woah hey *hic*", "i barely felt that", "ouch bro"],
     moves: [
@@ -1111,24 +1339,28 @@ const ENEMY_TYPES = {
 
   goose: {
     id: "goose",
+    name: "Goose",
+    emoji: "🪿",
     tier: 1,
     maxHp: 13,
     startBlock: 0,
     attacksPerPlayer: 1,
     leaveChance: 0.15,
     trait: "goose: honks embarrass u & bread swipe can steal a card.",
-    image: "images/enemy_goose.png",
+    image: "webp/enemy_goose.webp",
     introLines: ["HONK", "*flaps aggressively*", "peace was never an option"],
     hurtLines: ["HISS", "*angry honking*", "HONK?!"],
     moves: [
       { id: "peck", label: "ankle peck", min: 4, max: 6, line: "pecked your shin" },
-      { id: "honk", label: "menacing honk", min: 2, max: 4, embarrass: true, line: "HONKED loudly (embarrassed!)" },
+      { id: "honk", label: "menacing honk", min: 2, max: 4, embarrass: true, sfx: "honk", line: "HONKED loudly (embarrassed!)" },
       { id: "bread", label: "bread swipe", min: 3, max: 4, stealCardChance: 0.35, line: "charged for your cards!" }
     ]
   },
 
   pigeon: {
     id: "pigeon",
+    name: "Pigeon",
+    emoji: "🐦",
     tier: 1,
     maxHp: 11,
     startBlock: 0,
@@ -1136,7 +1368,7 @@ const ENEMY_TYPES = {
     hitChance: 0.50,
     leaveChance: 0.16,
     trait: "pigeon: attacks twice per turn with 50% miss chance. poop bomb embarrasses u.",
-    image: "images/enemy_pigeon.png",
+    image: "webp/enemy_pigeon.webp",
     introLines: ["*coo*", "*stares blankly*", "got any crumbs?"],
     hurtLines: ["*frantic flapping*", "COO!", "*drops feather*"],
     moves: [
@@ -1145,15 +1377,36 @@ const ENEMY_TYPES = {
     ]
   },
 
+  binchicken: {
+    id: "binchicken",
+    name: "Bin Chicken",
+    emoji: "🦩",
+    tier: 1,
+    maxHp: 14,
+    startBlock: 0,
+    attacksPerPlayer: 1,
+    leaveChance: 0.14,
+    trait: "bin chicken: raids your lunch (heals itself) & swipes cards.",
+    image: "webp/enemy_binchicken.webp",
+    introLines: ["*raids your coles bag*", "got any hot chips??", "*bin juice drips*"],
+    hurtLines: ["SQUAWK!!", "my bin juice!!", "*drops chip*"],
+    moves: [
+      { id: "chip", label: "chip heist (+3 hp)", min: 3, max: 5, selfHeal: 3, line: "stole a hot chip (+3 hp)" },
+      { id: "binraid", label: "bin raid", min: 4, max: 5, stealCardChance: 0.3, line: "rummaged through your deck!" }
+    ]
+  },
+
   mallcop: {
     id: "mallcop",
+    name: "Mall Cop",
+    emoji: "👮",
     tier: 2,
     maxHp: 22,
     startBlock: 5,
     attacksPerPlayer: 1,
     leaveChance: 0.05,
     trait: "mall cop: starts with block. taser stuns u (2-turn cooldown).",
-    image: "images/enemy_mallcop.png",
+    image: "webp/enemy_mallcop.webp",
     introLines: ["no running in the food court", "show me some id", "segway engaged"],
     hurtLines: ["assaulting an officer!!", "backup!!", "ow my badge"],
     moves: [
@@ -1164,13 +1417,15 @@ const ENEMY_TYPES = {
 
   karen: {
     id: "karen",
+    name: "Karen",
+    emoji: "💇‍♀️",
     tier: 2,
     maxHp: 21,
     startBlock: 3,
     attacksPerPlayer: 1,
     leaveChance: 0.03,
     trait: "karen: embarrasses u, gains annoyed atk & shields up.",
-    image: "images/enemy_karen.png",
+    image: "webp/enemy_karen.webp",
     introLines: ["WHERE IS THE MANAGER", "i know the owner!!", "this is illegal!!"],
     hurtLines: ["IM CALLING CORPORATE", "ASSAULT!!", "YOURE FIRED"],
     moves: [
@@ -1180,15 +1435,55 @@ const ENEMY_TYPES = {
     ]
   },
 
+  landlord: {
+    id: "landlord",
+    name: "The Landlord",
+    emoji: "🔑",
+    tier: 2,
+    maxHp: 24,
+    startBlock: 4,
+    attacksPerPlayer: 1,
+    leaveChance: 0.04,
+    trait: "landlord: Rent Due steals 8 le coin, or deals +4 bonus dmg if you're broke (<10$).",
+    image: "webp/enemy_landlord.webp",
+    introLines: ["rent's up 40% btw", "no pets, no joy", "tip your landlord"],
+    hurtLines: ["that's coming out of your bond!", "EVICTED!!", "my investment property!!"],
+    moves: [
+      { id: "rent", label: "rent due (-8$/+4)", min: 4, max: 6, rentCheck: true, line: "collected rent" },
+      { id: "inspect", label: "surprise inspection", min: 5, max: 7, selfBlock: 4, line: "inspected your baseboards (+4 blk)" }
+    ]
+  },
+
+  cryptobro: {
+    id: "cryptobro",
+    name: "Crypto Bro",
+    emoji: "📉",
+    tier: 2,
+    maxHp: 22,
+    startBlock: 0,
+    attacksPerPlayer: 1,
+    leaveChance: 0.08,
+    trait: "crypto bro: 50% TO THE MOON (+6 blk & annoyed) / 50% RUG PULLED (loses blk & -4 hp).",
+    image: "webp/enemy_cryptobro.webp",
+    introLines: ["buy my jpeg bro", "have fun staying poor", "WAGMI bro trust me"],
+    hurtLines: ["FUD!!", "this is good for bitcoin", "my apes!!"],
+    moves: [
+      { id: "shill", label: "crypto pitch", min: 5, max: 7, line: "pitched a rugpull coin" },
+      { id: "moon", label: "50% moon / rugpull", min: 3, max: 5, cryptoGamble: true, line: "checked the charts" }
+    ]
+  },
+
   floridaman: {
     id: "floridaman",
+    name: "Florida Man",
+    emoji: "🐊",
     tier: 3,
     maxHp: 30,
     startBlock: 0,
     attacksPerPlayer: 1,
     leaveChance: 0.05,
     trait: "florida man: heavy gator throws, poison copper wire & wild buffs.",
-    image: "images/enemy_floridaman.png",
+    image: "webp/enemy_floridaman.webp",
     introLines: ["hold my gator", "watch this bro", "i just drank pool water"],
     hurtLines: ["barely a scratch", "that all u got??", "my gator!!"],
     moves: [
@@ -1198,15 +1493,37 @@ const ENEMY_TYPES = {
     ]
   },
 
+  emu: {
+    id: "emu",
+    name: "Rogue Emu",
+    emoji: "🦩",
+    tier: 3,
+    maxHp: 26,
+    startBlock: 0,
+    startEvade: 1,
+    attacksPerPlayer: 1,
+    leaveChance: 0.04,
+    trait: "rogue emu: won a war! dodges the 1st regular attack hit every turn.",
+    image: "webp/enemy_emu.webp",
+    introLines: ["*won the 1932 war*", "*menacing drum sound*", "*stares dead-eyed*"],
+    hurtLines: ["*sprints sideways*", "*angry booming*", "NOT AGAIN"],
+    moves: [
+      { id: "kick", label: "war kick", min: 7, max: 9, line: "dropkicked you like 1932" },
+      { id: "sprint", label: "feint dash", min: 5, max: 7, selfAnnoy: 1, line: "zig-zagged menacingly (+annoyed)" }
+    ]
+  },
+
   taxauditor: {
     id: "taxauditor",
+    name: "Tax Auditor",
+    emoji: "🧾",
     tier: 3,
     maxHp: 35,
     startBlock: 0,
     attacksPerPlayer: 1,
     leaveChance: 0.02,
     trait: "tax auditor: tax bill deals +1 dmg per 3 non-gun cards in your deck.",
-    image: "images/enemy_taxauditor.png",
+    image: "webp/enemy_taxauditor.webp",
     introLines: ["did u claim those cards?", "your receipts please", "audit time"],
     hurtLines: ["thats a penalty fee", "noted in your file", "unprofessional"],
     moves: [
@@ -1214,107 +1531,224 @@ const ENEMY_TYPES = {
       { id: "papers", label: "binded papers", min: 6, max: 8, line: "threw binded paper at u" },
       { id: "taxbill", label: "tax bill (+1/3 cards)", base: 2, isTaxBill: true, line: "handed u a tax bill" }
     ]
+  },
+
+  boss_megagoose: {
+    id: "boss_megagoose",
+    name: "THE MEGA GOOSE",
+    emoji: "👑🪿",
+    tier: 4,
+    bossOnly: true,
+    maxHp: 34,
+    startBlock: 4,
+    attacksPerPlayer: 1,
+    leaveChance: 0,
+    trait: "ACT 1 BOSS: steals cards, honks to embarrass u, and goes BERSERK (+2 atk) below 50% HP!",
+    image: "webp/enemy_boss_megagoose.webp",
+    fallbackImage: "webp/enemy_goose.webp",
+    introLines: ["THE CARPARK IS MINE!!", "H O N K ! !", "EMPTY YOUR BREAD POCKETS"],
+    hurtLines: ["ULTRA HONK!!", "YOU DARE?!", "*deafening flapping*"],
+    moves: [
+      { id: "megahonk", label: "SUPREME HONK", min: 5, max: 7, embarrass: true, sfx: "honk", line: "UNLEASHED THE SUPREME HONK!!" },
+      { id: "heist", label: "grand bread heist", min: 6, max: 8, stealCardChance: 0.5, line: "mugged you for a card!!" },
+      { id: "wings", label: "wing hurricane", min: 7, max: 9, selfBlock: 5, line: "flapped like a helicopter (+5 blk)" }
+    ]
+  },
+
+  boss_manager: {
+    id: "boss_manager",
+    name: "THE FINAL MANAGER",
+    emoji: "👔🔥",
+    tier: 4,
+    bossOnly: true,
+    maxHp: 38,
+    startBlock: 10,
+    attacksPerPlayer: 1,
+    leaveChance: 0,
+    trait: "ACT 2 BOSS: gains +1 permanent ATK every time you play a 0-cost card! Heavy shields.",
+    image: "webp/enemy_boss_manager.webp",
+    fallbackImage: "webp/enemy_karen.webp",
+    introLines: ["I AM THE MANAGER.", "NO REFUNDS. EVER.", "SECURITY!!"],
+    hurtLines: ["THAT'S A WRITE-UP!", "BANNED FROM THE FOOD COURT!", "CHECK THE POLICY!!"],
+    moves: [
+      { id: "policy", label: "store policy", min: 7, max: 9, selfBlock: 7, line: "cited store policy (+7 blk)" },
+      { id: "writeup", label: "formal write-up", min: 6, max: 8, embarrass: true, addCurse: "spam_call", line: "filed a complaint (+spam call!)" },
+      { id: "security", label: "call security", min: 8, max: 11, selfAnnoy: 2, line: "called mall security (+annoyed)" }
+    ]
+  },
+
+  boss_irs: {
+    id: "boss_irs",
+    name: "SUPREME TAX AUDITOR",
+    emoji: "🤖🧾",
+    tier: 4,
+    bossOnly: true,
+    maxHp: 44,
+    startBlock: 8,
+    attacksPerPlayer: 1,
+    leaveChance: 0,
+    trait: "ACT 3 BOSS: shoves Parking Ticket & Spam Call curses into your deck & hits with Mega Audit!",
+    image: "webp/enemy_boss_irs.webp",
+    fallbackImage: "webp/enemy_taxauditor.webp",
+    introLines: ["YOUR DEDUCTIONS ARE FRAUD.", "AUDIT PROTOCOL ENGAGED.", "PAY UP."],
+    hurtLines: ["PENALTY INTEREST APPLIED!", "NON-DEDUCTIBLE!!", "SYSTEM OVERRIDE!"],
+    moves: [
+      { id: "mega_audit", label: "MEGA AUDIT (+1/3 cards)", base: 4, isTaxBill: true, line: "served a MEGA AUDIT BILL!!" },
+      { id: "fine", label: "parking fine (+curse)", min: 7, max: 9, addCurse: "parking_ticket", stealBux: 8, line: "slapped a parking ticket on u!" },
+      { id: "garnish", label: "wage garnish", min: 9, max: 12, selfBlock: 6, line: "garnished your wages (+6 blk)" }
+    ]
   }
 };
 
+const GOOF_TRIVIA_BANK = [
+  {
+    id: "emu_war",
+    q: "Which bird canonically won a military war against Australia in 1932?",
+    options: [
+      { id: "emu", label: "The Rogue Emu", outcome: "best", note: "CORRECT! 1932 legends never lose. +40 le coin & +6 hp!" },
+      { id: "goose", label: "The Mega Goose", outcome: "ok", note: "Close vibe, wrong bird. +10 le coin for effort." },
+      { id: "binchicken", label: "The Bin Chicken", outcome: "bad", note: "WRONG! A bin chicken stole your chips (-6 dmg)!" },
+      { id: "pigeon", label: "A Street Pigeon", outcome: "bad", note: "WRONG! Poop bomb from above (-6 dmg & embarrassed)!" }
+    ]
+  },
+  {
+    id: "empty_gun",
+    q: "In GOOFDECK, what happens if you pull the trigger on an EMPTY gun (0/6)?",
+    options: [
+      { id: "click", label: "Embarrassed & NRG drops to 1", outcome: "best", note: "DING DING DING! Pure humiliation knowledge! +35 le coin & +1 random uncommon card!" },
+      { id: "dmg", label: "Deals 5 blunt dmg anyway", outcome: "bad", note: "NOPE! Trapdoor! (-7 dmg)" },
+      { id: "reload", label: "Auto-loads 1 bullet", outcome: "bad", note: "BRO WISHES! (-7 dmg & spam call!)" },
+      { id: "win", label: "Enemy dies of laughter", outcome: "ok", note: "Honestly fair guess lol. +10 le coin." }
+    ]
+  },
+  {
+    id: "oil_ignite",
+    q: "What happens when you hit an OILED enemy with a Matchstick?",
+    options: [
+      { id: "ignite", label: "IGNITE (+12 bonus dmg & clears oil!)", outcome: "best", note: "CERTIFIED ARSONIST! +40 le coin & +1 free Matchstick!" },
+      { id: "psn", label: "Applies 4 Poison", outcome: "bad", note: "WRONG! You burned your own fingers (-6 dmg)!" },
+      { id: "slip", label: "Makes them flee immediately", outcome: "bad", note: "NOPE! Host threw a brick at you (-7 dmg)!" },
+      { id: "heal", label: "Cooks a Bunnings Snag", outcome: "ok", note: "Delicious wrong answer. +5 hp!" }
+    ]
+  },
+  {
+    id: "ac_bonus",
+    q: "LIGHTNING ROUND: What does the 'A' in CFA-44 Nosferatu stand for?",
+    options: [
+      { id: "estovakia", label: "ADMM / Estovakian Superfighter", outcome: "best", note: "TRUE ACE PILOT! +45 le coin & +1 rare card!" },
+      { id: "armored", label: "Armored Core", outcome: "awful", note: "WRONG FRANCHISE AGAIN!! Double trapdoor! (-10 dmg & Parking Ticket!)" },
+      { id: "aircon", label: "Air Conditioner", outcome: "bad", note: "COOL GUESS, STILL WRONG (-6 dmg)!" },
+      { id: "aussie", label: "Australian Magpie", outcome: "ok", note: "Honestly just as dangerous. +10 le coin." }
+    ]
+  }
+];
+
 const MYSTERY_EVENTS = [
   {
-    id: "vending",
-    title: "abandoned vending machine",
-    text: "a busted vending machine hums in the corner. the glass is cracked.",
+    id: "ac_gameshow",
+    host: "🎙️ QUIZMASTER",
+    badge: "GAMESHOW",
+    title: "GOOFY GAMESHOW: BEST AC GAME?",
+    text: "\"WELCOME BACK TO WHO WANTS TO KEEP THEIR KNEECAPS!! Answer right for FAT LOOT. Get it wrong and we drop the trapdoor! QUESTION: What is the BEST AC game?!\"",
     choices: [
-      { id: "kick", label: "kick it (50% rare card / 50% take 5 dmg)", cost: 0 },
-      { id: "pay", label: "insert 20 le coin (get uncommon card)", cost: 20 },
-      { id: "leave", label: "walk away (+5 hp)", cost: 0 }
+      { id: "ac6", label: "Ace Combat 6: Fires of Liberation", cost: 0 },
+      { id: "ac7", label: "Ace Combat 7: Skies Unknown", cost: 0 },
+      { id: "armored_core", label: "Armored Core VI", cost: 0 },
+      { id: "animal_crossing", label: "Animal Crossing", cost: 0 }
+    ]
+  },
+  {
+    id: "cash_cab",
+    host: "🚕 2AM CABBIE",
+    badge: "TRIVIA",
+    title: "CASH CAB: CARPARK EDITION",
+    text: "\"hop in mate, answer this before the meter runs out and i'll hook u up:\"",
+    isTrivia: true,
+    choices: []
+  },
+  {
+    id: "briefcase_deal",
+    host: "💼 SUIT GUY",
+    badge: "GAMESHOW",
+    title: "DEAL OR NO DEAL (ALLEYWAY)",
+    text: "\"Three briefcases on a milk crate. One has a Relic + 45 le coin, one has 20 le coin, and one has an ANGRY GOOSE.\"",
+    choices: [
+      { id: "case_0", label: "Open Briefcase #1", cost: 0 },
+      { id: "case_1", label: "Open Briefcase #2", cost: 0 },
+      { id: "case_2", label: "Open Briefcase #3", cost: 0 },
+      { id: "banker", label: "Take the Banker's safe offer (+18 le coin)", cost: 0 }
+    ]
+  },
+  {
+    id: "wheel_of_chaos",
+    host: "🎡 CARNIE",
+    badge: "WHEEL",
+    title: "WHEEL OF POOR DECISIONS",
+    text: "\"step right up!! spin the rusty wheel for glory, guns, or mild bodily harm!!\"",
+    choices: [
+      { id: "spin_free", label: "Spin the Wheel (FREE - anything can happen!)", cost: 0 },
+      { id: "spin_rigged", label: "Bribe Carnie for Lucky Spin (25 le coin - NO bad outcomes!)", cost: 25 },
+      { id: "leave", label: "Walk away (+6 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "coles_checkout",
+    host: "🛒 SELF-CHECKOUT",
+    badge: "2AM COLES",
+    title: "COLES SELF-CHECKOUT",
+    text: "\"UNEXPECTED ITEM IN BAGGING AREA. PLEASE WAIT FOR ASSISTANCE.\"",
+    choices: [
+      { id: "honest", label: "Pay honestly (15 le coin -> +14 hp & remove a curse)", cost: 15 },
+      { id: "onions", label: "Scan a Rocket Launcher as 'Brown Onions' (60% rare card / 40% alarm!)", cost: 0 },
+      { id: "snag", label: "Grab a sneaky Bunnings Snag outside (+15 le coin & Bunnings Snag)", cost: 0 }
+    ]
+  },
+  {
+    id: "fight_club",
+    host: "🥊 BOOKIE",
+    badge: "FIGHT CLUB",
+    title: "CARPARK UNDERGROUND RING",
+    text: "Behind the dumpsters, a Goose and a Florida Man are squaring up in a chalk circle.",
+    choices: [
+      { id: "bet_goose", label: "Bet 20 le coin on THE GOOSE (55% win 55 le coin)", cost: 20 },
+      { id: "jump_in", label: "Jump into the ring yourself (-6 hp, get a random RELIC!)", cost: 0 },
+      { id: "watch", label: "Just watch & stretch (+7 hp)", cost: 0 }
     ]
   },
   {
     id: "arms_dealer",
+    host: "🧥 SKETCHY GUY",
+    badge: "BLACK MARKET",
     title: "sketchy trench coat guy",
-    text: "\"psst... wanna upgrade that revolver?\"",
+    text: "\"psst... wanna upgrade that revolver? fell off a truck i swear.\"",
     choices: [
-      { id: "buy_bullet", label: "buy 1 bullet (45 le coin)", cost: 45 },
-      { id: "gamble_blue", label: "25% blue bullet / 75% take 10 dmg", cost: 0 },
-      { id: "leave", label: "ignore him (+4 hp)", cost: 0 }
-    ]
-  },
-  {
-    id: "pawn_shop",
-    title: "24-hour pawn shop",
-    text: "the clerk offers quick deals on your junk.",
-    choices: [
-      { id: "sell", label: "remove 1 random common (+30 le coin)", cost: 0 },
-      { id: "tape", label: "upgrade 1 random card (30 le coin)", cost: 30 },
-      { id: "leave", label: "browse & leave (+10 le coin)", cost: 0 }
-    ]
-  },
-  {
-    id: "sample_stand",
-    title: "free sample stand",
-    text: "suspiciously warm food samples sitting out under a heat lamp.",
-    choices: [
-      { id: "eat", label: "eat sample (+10 hp)", cost: 0 },
-      { id: "rob", label: "steal the tip jar (+30 le coin, gain hot potato)", cost: 0 },
-      { id: "leave", label: "pass (+3 hp)", cost: 0 }
-    ]
-  },
-  {
-    id: "treasure",
-    title: "pile of loose change",
-    text: "there's shiny stuff glinting inside a suspiciously dark drain.",
-    choices: [
-      { id: "grab", label: "grab easy coins (+25 le coin)", cost: 0 },
-      { id: "deep", label: "reach deeper (55% random relic / 45% take 7 dmg)", cost: 0 },
-      { id: "leave", label: "not worth it (+4 hp)", cost: 0 }
-    ]
-  },
-  {
-    id: "duplicator",
-    title: "office photocopier",
-    text: "a working photocopier sits unplugged on the sidewalk.",
-    choices: [
-      { id: "dupe", label: "copy 1 random card in your deck (25 le coin)", cost: 25 },
-      { id: "heal", label: "take a breather behind it (+8 hp)", cost: 0 }
+      { id: "buy_bullet", label: "buy 1 bullet (40 le coin)", cost: 40 },
+      { id: "gamble_blue", label: "30% blue bullet / 70% take 9 dmg", cost: 0 },
+      { id: "leave", label: "ignore him (+5 hp)", cost: 0 }
     ]
   },
   {
     id: "shady_doctor",
+    host: "🩺 CHIROPRACTOR",
+    badge: "BACK ALLEY",
     title: "back-alley chiropractor",
     text: "\"i have a folding table and zero medical license. hop on.\"",
     choices: [
-      { id: "full_heal", label: "crack everything (heal to FULL hp for 35 le coin)", cost: 35 },
+      { id: "full_heal", label: "crack everything (heal to FULL hp for 30 le coin)", cost: 30 },
       { id: "relic_trade", label: "experimental surgery (-6 max hp, get random relic)", cost: 0 },
-      { id: "leave", label: "run away (+3 hp)", cost: 0 }
-    ]
-  },
-  {
-    id: "gambling_alley",
-    title: "cardboard casino",
-    text: "a guy on an upside-down milk crate shuffles three cups.",
-    choices: [
-      { id: "bet", label: "bet 25 le coin (50% win 65 le coin)", cost: 25 },
-      { id: "roulette", label: "gamble ammo (50% +2 bullets / 50% take 8 dmg)", cost: 0 },
-      { id: "leave", label: "keep your money (+10 le coin found on ground)", cost: 0 }
-    ]
-  },
-  {
-    id: "abandoned_gym",
-    title: "2am basement gym",
-    text: "rusty dumbbells and expired pre-workout tubs everywhere.",
-    choices: [
-      { id: "lift", label: "max out (+6 max hp, take 4 dmg)", cost: 0 },
-      { id: "scoop", label: "dry-scoop powder (gain adrenaline shot card)", cost: 0 },
-      { id: "leave", label: "stretch & leave (+4 hp)", cost: 0 }
+      { id: "leave", label: "sprint away (+4 hp)", cost: 0 }
     ]
   },
   {
     id: "cursed_altar",
+    host: "☢️ MICROWAVE",
+    badge: "CURSED",
     title: "glowing sidewalk microwave",
-    text: "it hums ominously with a tiny green light inside.",
+    text: "it hums ominously with a tiny green light inside. your deck is vibrating.",
     choices: [
       { id: "nuke", label: "microwave your deck (upgrade 2 random cards, take 6 dmg & gain hot potato)", cost: 0 },
       { id: "coins", label: "scrape loose change off top (+25 le coin)", cost: 0 },
-      { id: "leave", label: "unplug it (+5 hp)", cost: 0 }
+      { id: "leave", label: "unplug it (+6 hp)", cost: 0 }
     ]
   }
 ];
@@ -1331,8 +1765,57 @@ function getCardDesc(cardObj, playerRef, isModal = true, html = false) {
   return def.getDesc(lvl, playerRef, { target, isModal, html });
 }
 
+Object.assign(RELIC_LIBRARY, {
+  instaloader: {
+    id: "instaloader",
+    name: "Instaloader",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: draw 1 free bullet (25% blue) every turn. the gun costs 0 nrg, never drains nrg & fires unlimited times/turn."
+  },
+  god_mode: {
+    id: "god_mode",
+    name: "Plot Armor",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: immune to ALL damage, stun, poison & embarrassment."
+  },
+  infinite_money: {
+    id: "infinite_money",
+    name: "Money Printer",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: gain +100 le coin every turn & everything at the merchant is FREE."
+  },
+  air_superiority: {
+    id: "air_superiority",
+    name: "Air Superiority",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: start every fight with a CFA-44 Fighter Jet in hand & +3 max nrg."
+  },
+  nuclear_dice: {
+    id: "nuclear_dice",
+    name: "Rigged Chamber",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: if the gun has ammo, it ALWAYS hits (prioritizing blue) & never consumes bullets."
+  }
+});
+
+function getEnemyVariants(enemy) {
+  if (!enemy) return [];
+  if (Array.isArray(enemy.variants)) {
+    return enemy.variants.filter((v) => v && v !== "normal" && ENEMY_VARIANTS[v]);
+  }
+  if (enemy.variantId && enemy.variantId !== "normal" && ENEMY_VARIANTS[enemy.variantId]) {
+    return [enemy.variantId];
+  }
+  return [];
+}
+
 function getEffectiveCardCost(p, cardObj) {
-  if (cardObj.id === "gun" && hasRelic(p, "speedloader") && !p.usedSpeedloader) {
+  if (cardObj.id === "gun" && (hasRelic(p, "instaloader") || (hasRelic(p, "speedloader") && !p.usedSpeedloader))) {
     return 0;
   }
   return CARD_LIBRARY[cardObj.id].cost;

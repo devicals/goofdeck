@@ -3,93 +3,135 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>goofball cards</title>
+  <title>GOOFDECK</title>
   <link rel="icon" type="image/png" href="goofdeck.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body class="theme-act1">
   <div id="screen-fx" class="screen-fx"></div>
+
+  <div id="title-screen" class="title-screen hidden">
+    <div class="title-card">
+      <div id="title-logo-wrap" class="title-logo-wrap">
+        <div class="title-logo-text">
+          <span class="tl-word tl-goof">GOOF</span><span class="tl-word tl-deck">DECK</span>
+        </div>
+      </div>
+      <div id="title-actions" class="title-actions"></div>
+      <div id="title-footer" class="title-footer">right-click anywhere to ping • Tab target • Space end turn • M map</div>
+    </div>
+  </div>
+
+  <div id="wave-corner" class="wave-corner">
+    <span class="wc-wave">WAVE <strong id="wave-num">1</strong></span>
+    <span id="wave-act-tag" class="wc-act">ACT 1</span>
+  </div>
+  <div id="player-boss-hp" class="player-boss-hp hidden"></div>
+  <div id="battle-log" class="battle-log">your turn</div>
+  <div id="history-log" class="history-log hidden">
+    <div class="hl-head">LOG &amp; CHAT</div>
+    <div id="history-list" class="history-list"></div>
+  </div>
 
   <div id="game-container">
     <main class="arena">
       <div id="enemies-row" class="enemies-row"></div>
       <div id="arena-node" class="arena-node hidden"></div>
+      <div id="fx-burst-layer" class="fx-burst-layer"></div>
       <div id="float-layer" class="float-layer"></div>
       <div id="effect-banner" class="effect-banner hidden"></div>
     </main>
 
     <section class="table-lower">
-      <div id="relics-bar" class="relics-bar hidden"></div>
       <div id="remote-hover-bar" class="remote-hover-bar hidden"></div>
       <div id="party-bar" class="party-bar hidden"></div>
-      <div id="player-statuses" class="status-strip"></div>
-      <div id="battle-log" class="battle-log">your turn</div>
       <div id="hand-scroll" class="hand-scroll">
         <section id="hand" class="hand"></section>
       </div>
     </section>
 
-    <footer class="bottom-hud">
-      <div class="hud-group hud-stats">
-        <div id="active-player-tag" class="hud-box player-tag-box hidden">P1</div>
-
-        <div class="hud-box hp-box">
-          <span class="hud-label">HP</span>
-          <div class="mini-bar">
-            <div id="player-hp-fill" class="mini-bar-fill"></div>
-            <span id="player-hp-text" class="mini-bar-text">40/40</span>
-          </div>
-        </div>
-
-        <div class="hud-box block-box">
-          <span class="hud-label">BLK</span>
-          <span id="player-block" class="hud-val">0</span>
-        </div>
-
-        <div class="hud-box energy-box">
-          <span class="hud-label">NRG</span>
-          <span class="hud-val"><span id="energy-num">3</span>/<span id="max-energy-num">3</span></span>
-        </div>
-
-        <div class="hud-box bux-box">
-          <img src="images/coin.png" class="coin-icon" alt="$" onerror="this.style.display='none'" />
-          <span id="player-bux" class="hud-val">25</span>
-        </div>
+    <div class="hud-shell">
+      <div class="hud-upper-docks">
+        <div id="player-statuses" class="status-strip hud-statuses-dock"></div>
+        <div id="relics-bar" class="relics-bar hud-relics-dock hidden"></div>
       </div>
 
-      <div class="hud-right-side">
-        <div class="hud-group hud-piles">
-          <button id="draw-pile-btn" class="pile-card-btn" title="view draw pile">
-            <span id="draw-count" class="pile-card-count">0</span>
-            <span class="pile-card-label">DRAW</span>
-          </button>
-
-          <button id="discard-pile-btn" class="pile-card-btn pile-disc" title="view discard pile">
-            <span id="discard-count" class="pile-card-count">0</span>
-            <span class="pile-card-label">DISC</span>
-          </button>
-
-          <button id="deck-btn" class="pile-card-btn pile-deck" title="view full deck">
-            <span id="deck-count" class="pile-card-count">0</span>
-            <span class="pile-card-label">DECK</span>
-          </button>
+      <div class="hud-bar-row">
+        <div id="player-avatar-box" class="hud-island avatar-box">
+          <div id="player-avatar-face" class="avatar-face">🤪</div>
+          <div class="avatar-meta">
+            <span id="player-class-name" class="avatar-cls">Goofball</span>
+          </div>
+          <span id="player-passive-tip" class="status-tip"></span>
         </div>
 
-        <div class="hud-group hud-controls">
-          <div class="hud-box wave-box">
-            <span>WAVE <strong id="wave-num">1</strong></span>
+        <footer class="bottom-hud">
+          <div class="hud-group hud-stats">
+            <div id="active-player-tag" class="hud-box player-tag-box hidden">P1</div>
+
+            <div id="hud-hp-box" class="hud-box hp-box">
+              <span class="hud-label">HP</span>
+              <div class="mini-bar">
+                <div id="player-hp-fill" class="mini-bar-fill"></div>
+                <span id="player-hp-text" class="mini-bar-text">40/40</span>
+              </div>
+            </div>
+
+            <div class="hud-box block-box">
+              <span class="hud-label">BLK</span>
+              <span id="player-block" class="hud-val">0</span>
+            </div>
+
+            <div class="hud-box energy-box">
+              <span class="hud-label">NRG</span>
+              <span id="energy-num" class="hud-val">3</span>/<span id="max-energy-num" class="hud-val">3</span>
+            </div>
+
+            <div class="hud-box bux-box">
+              <img src="webp/coin.webp" class="coin-icon" alt="$" />
+              <span id="player-bux" class="hud-val">25</span>
+            </div>
           </div>
 
-          <button id="map-btn" class="hud-btn map-btn" title="open stage map (M)">MAP</button>
-          <button id="settings-btn" class="hud-btn settings-btn" title="settings, saves & account">SETTINGS</button>
+          <div class="hud-group hud-piles">
+            <button id="draw-pile-btn" class="pile-card-btn" title="view draw pile">
+              <span id="draw-count" class="pile-card-count">0</span>
+              <span class="pile-card-label">DRAW</span>
+            </button>
+
+            <button id="discard-pile-btn" class="pile-card-btn pile-disc" title="view discard pile">
+              <span id="discard-count" class="pile-card-count">0</span>
+              <span class="pile-card-label">DISC</span>
+            </button>
+
+            <button id="deck-btn" class="pile-card-btn pile-deck" title="view full deck">
+              <span id="deck-count" class="pile-card-count">0</span>
+              <span class="pile-card-label">DECK</span>
+            </button>
+          </div>
+
+          <div class="hud-group hud-controls">
+            <button id="map-btn" class="hud-btn map-btn" title="open stage map (M)">MAP</button>
+            <button id="reconnect-btn" class="hud-btn reconnect-btn hidden" title="reconnect to previous room">RECONNECT</button>
+            <button id="online-btn" class="hud-btn online-btn" title="online multiplayer">ONLINE</button>
+          </div>
+        </footer>
+
+        <button id="end-turn-btn" class="end-turn-btn" title="shortcut: Space or E">END TURN</button>
+
+        <div class="hud-corner-tools">
           <button id="dev-btn" class="hud-btn dev-btn hidden" title="owner dev menu (F9)">DEV</button>
-          <button id="reconnect-btn" class="hud-btn reconnect-btn hidden" title="reconnect to previous room">RECONNECT</button>
-          <button id="online-btn" class="hud-btn online-btn" title="online multiplayer">ONLINE</button>
-
-          <button id="end-turn-btn" class="end-turn-btn" title="shortcut: Space or E">END TURN</button>
+          <div class="hud-menu-wrap">
+            <button id="hud-menu-btn" class="hud-btn hud-menu-btn" title="menu (Goofdex & Settings)">☰</button>
+            <div id="hud-menu-pop" class="hud-menu-pop hidden">
+              <button id="dex-btn" class="hud-menu-item">GOOFDEX</button>
+              <button id="settings-btn" class="hud-menu-item">SETTINGS &amp; SAVES</button>
+              <button id="menu-title-btn" class="hud-menu-item">TITLE MENU</button>
+            </div>
+          </div>
         </div>
       </div>
-    </footer>
+    </div>
   </div>
 
   <div id="modal-overlay" class="modal-overlay hidden">
@@ -111,11 +153,16 @@
     </div>
   </div>
 
+  <div id="dev-overlay" class="dev-overlay hidden">
+    <div id="dev-shell" class="dev-shell"></div>
+  </div>  
+
   <div id="floating-card-tip" class="floating-card-tip hidden"></div>
   <div id="ping-layer" class="ping-layer"></div>
 
   <script src="sounds.js"></script>
   <script src="data.js"></script>
+  <script src="dialogue.js"></script>
   <script src="account.js"></script>
   <script src="net.js"></script>
   <script src="nodes.js"></script>
