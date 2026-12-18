@@ -203,11 +203,12 @@ function showGoofdexModal(tab = "cards") {
             }
           }
         );
-        const tierTxt = et.bossOnly ? "BOSS" : `TIER ${et.tier}`;
+        const tierTxt = et.isMerchant ? "SECRET BOSS" : et.bossOnly ? "BOSS" : `TIER ${et.tier}`;
+        const hpDisp = et.maxHp >= 1000000 ? `${(et.maxHp / 1e6).toFixed(0)}M` : String(et.maxHp);
         const info = document.createElement("div");
         info.className = "dex-info";
         info.innerHTML = `<strong>${et.name || et.id} <span class="dex-badge">${tierTxt}</span></strong>
-          <div class="dex-sub">Base HP: ${et.maxHp}${et.startBlock ? ` • Start BLK: ${et.startBlock}` : ""}</div>
+          <div class="dex-sub">Base HP: ${hpDisp}${et.startBlock ? ` • Start BLK: ${et.startBlock}` : ""}</div>
           <div class="dex-desc">${et.trait}</div>`;
         box.appendChild(thumb);
         box.appendChild(info);
@@ -508,11 +509,35 @@ function showRelicPickModal(p, choices, isBoss, canPick) {
 }
 
 function rollCardByRarity(nodeType) {
+  const w = state.wave || 1;
   const r = Math.random();
-  const rareCut = nodeType === "boss" ? 0.35 : nodeType === "elite" ? 0.22 : 0.12;
-  const uncommonCut = rareCut + (nodeType === "boss" ? 0.45 : nodeType === "elite" ? 0.43 : 0.35);
+  let rareCut;
+  let uncommonCut;
 
-  if (r < rareCut) return randomFrom(DROP_BY_RARITY.rare);
+  if (nodeType === "boss") {
+    rareCut = 0.40;
+    uncommonCut = 0.85;
+  } else if (nodeType === "elite") {
+    rareCut = w <= 2 ? 0.18 : 0.26;
+    uncommonCut = rareCut + 0.46;
+  } else if (w <= 2) {
+    rareCut = 0.06;
+    uncommonCut = 0.34;
+  } else if (w <= 6) {
+    rareCut = 0.11;
+    uncommonCut = 0.47;
+  } else {
+    rareCut = 0.17;
+    uncommonCut = 0.59;
+  }
+
+  if (r < rareCut) {
+    const rarePool =
+      w <= 2 && nodeType === "fight"
+        ? DROP_BY_RARITY.rare.filter((id) => typeof LATE_GAME_RARES === "undefined" || !LATE_GAME_RARES.has(id))
+        : DROP_BY_RARITY.rare;
+    return randomFrom(rarePool.length > 0 ? rarePool : DROP_BY_RARITY.rare);
+  }
   if (r < uncommonCut) return randomFrom(DROP_BY_RARITY.uncommon);
   return randomFrom(DROP_BY_RARITY.common);
 }
@@ -520,12 +545,13 @@ function rollCardByRarity(nodeType) {
 function rollRewardChoices(nodeType) {
   const choices = [];
   const usedIds = new Set();
-  const ammoChance = nodeType === "boss" ? 0.25 : nodeType === "elite" ? 0.16 : 0.07;
+  const w = state.wave || 1;
+  const ammoChance = nodeType === "boss" ? 0.25 : nodeType === "elite" ? 0.16 : w >= 3 ? 0.08 : 0.04;
   const upgChance =
-    nodeType === "boss" ? 0.45 : nodeType === "elite" ? 0.30 : state.wave >= 3 ? 0.18 : 0;
+    nodeType === "boss" ? 0.45 : nodeType === "elite" ? 0.28 : w >= 5 ? 0.20 : w >= 3 ? 0.10 : 0;
 
   if (Math.random() < ammoChance) {
-    const canBlue = nodeType === "boss" || nodeType === "elite" || state.wave >= 4;
+    const canBlue = nodeType === "boss" || (nodeType === "elite" && w >= 4) || w >= 6;
     const ammoId = canBlue && Math.random() < 0.12 ? "gun_ammo_blue" : "gun_ammo";
     usedIds.add(ammoId);
     choices.push({ id: ammoId, level: 1 });
@@ -779,9 +805,9 @@ function getNodeTooltipText(type, waveNum = 1) {
     const bossName = act === 1 ? "THE MEGA GOOSE" : act === 2 ? "THE FINAL MANAGER" : act === 3 ? "SUPREME TAX AUDITOR" : "ENDLESS BOSS";
     return `ACT ${act} BOSS (${bossName}): BOSS RELIC CHOICE!`;
   }
-  if (type === "shop") return "coles merchant: buy cards, relics, heals, upgrades or trash cards";
+  if (type === "shop") return "coles merchant: buy cards, relics, heals, upgrades... or fight him!";
   if (type === "campfire") return "campfire: heal 40%, upgrade a card, trash a card, or revive ally";
-  return "mystery event: random sketchy street encounter";
+  return "mystery event / gameshow: big prizes or surprise ambushes!";
 }
 
 function pickDistinctRowTypes(pool, count) {
@@ -1274,9 +1300,9 @@ function getCardPrice(cardId) {
   if (cardId === "gun_ammo") return 55;
   if (cardId === "gun_ammo_blue") return 175;
   const rar = CARD_LIBRARY[cardId].rarity;
-  if (rar === "rare") return 55;
-  if (rar === "uncommon") return 35;
-  return 20;
+  if (rar === "rare") return 60;
+  if (rar === "uncommon") return 34;
+  return 18;
 }
 
 function getDiscountedPrice(p, basePrice) {
@@ -1286,17 +1312,28 @@ function getDiscountedPrice(p, basePrice) {
 
 function openShopNode() {
   hideTitleScreen();
+  const w = state.wave || 1;
   const cardsStock = [];
-  const ammoId = Math.random() < 0.10 ? "gun_ammo_blue" : "gun_ammo";
+  const ammoId = w >= 4 && Math.random() < 0.12 ? "gun_ammo_blue" : "gun_ammo";
   cardsStock.push({ cardId: ammoId, basePrice: getCardPrice(ammoId), boughtBy: [] });
 
-  const pool = [...DROP_BY_RARITY.common, ...DROP_BY_RARITY.uncommon, ...DROP_BY_RARITY.rare];
-  while (cardsStock.length < 4) {
-    const pick = randomFrom(pool);
-    if (!cardsStock.some((s) => s.cardId === pick)) {
-      cardsStock.push({ cardId: pick, basePrice: getCardPrice(pick), boughtBy: [] });
-    }
-  }
+  const pickUnique = (pool) => {
+    const filtered = pool.filter((id) => !cardsStock.some((s) => s.cardId === id));
+    return filtered.length > 0 ? randomFrom(filtered) : null;
+  };
+
+  const c1 = pickUnique(DROP_BY_RARITY.common);
+  if (c1) cardsStock.push({ cardId: c1, basePrice: getCardPrice(c1), boughtBy: [] });
+  const u1 = pickUnique(DROP_BY_RARITY.uncommon);
+  if (u1) cardsStock.push({ cardId: u1, basePrice: getCardPrice(u1), boughtBy: [] });
+
+  const rarePool =
+    w <= 2
+      ? DROP_BY_RARITY.rare.filter((id) => typeof LATE_GAME_RARES === "undefined" || !LATE_GAME_RARES.has(id))
+      : DROP_BY_RARITY.rare;
+  const slot4Pool = w >= 3 || Math.random() < 0.45 ? rarePool : DROP_BY_RARITY.uncommon;
+  const r1 = pickUnique(slot4Pool) || pickUnique(DROP_BY_RARITY.uncommon);
+  if (r1) cardsStock.push({ cardId: r1, basePrice: getCardPrice(r1), boughtBy: [] });
 
   const relicPool = Object.values(RELIC_LIBRARY).filter((r) => !r.boss && !r.devOnly);
   const relicsStock = [];
@@ -1311,6 +1348,7 @@ function openShopNode() {
     healedBy: [],
     removedBy: [],
     upgradedBy: [],
+    fightVotes: {},
     donePlayers: {}
   };
   state.shopSubMode = null;
@@ -1428,8 +1466,59 @@ function applyShopUpgradeCard(playerIdx, deckIdx) {
   syncModalsFromState();
 }
 
+function checkShopFightMajority() {
+  if (!state.pendingShop || !state.pendingShop.fightVotes) return false;
+  const connected = activeConnectedPlayers();
+  let totalWeight = 0;
+  let fightWeight = 0;
+  connected.forEach((pl) => {
+    const idx = state.players.indexOf(pl);
+    const w = idx === 0 && connected.length > 1 ? 2 : 1;
+    totalWeight += w;
+    if (state.pendingShop.fightVotes[idx]) fightWeight += w;
+  });
+  if (fightWeight > 0 && (connected.length <= 1 || fightWeight * 2 > totalWeight)) {
+    state.pendingShop = null;
+    state.shopSubMode = null;
+    if (typeof hideFloatingCardTip === "function") hideFloatingCardTip();
+    startCustomBattle(state.wave, {
+      enemies: [{ typeId: "boss_merchant", rank: "boss", variants: [] }],
+      nodeType: "boss",
+      bannerText: "MERCHANT PULLED A GUN!!",
+      logText: "THE COLES MERCHANT LOCKED THE DOORS AND PULLED A REVOLVER!!",
+      isMerchantFight: true
+    });
+    return true;
+  }
+  return false;
+}
+
+function applyShopFightMerchant(playerIdx) {
+  if (!state.pendingShop) return;
+  if (!state.pendingShop.fightVotes) state.pendingShop.fightVotes = {};
+  if (state.pendingShop.fightVotes[playerIdx]) {
+    delete state.pendingShop.fightVotes[playerIdx];
+    playSfx("card");
+    syncOnline();
+    render();
+    syncModalsFromState();
+    return;
+  }
+  state.pendingShop.fightVotes[playerIdx] = true;
+  delete state.pendingShop.donePlayers[playerIdx];
+  playSfx("reload");
+
+  if (checkShopFightMajority()) return;
+
+  log(`${state.players[playerIdx].name} wants to FIGHT THE MERCHANT!`);
+  syncOnline();
+  render();
+  syncModalsFromState();
+}
+
 function applyShopLeave(playerIdx) {
   if (!state.pendingShop) return;
+  if (state.pendingShop.fightVotes) delete state.pendingShop.fightVotes[playerIdx];
   state.pendingShop.donePlayers[playerIdx] = true;
   playSfx("card");
   checkShopComplete();
@@ -1437,6 +1526,7 @@ function applyShopLeave(playerIdx) {
 
 function checkShopComplete() {
   if (!state.pendingShop) return;
+  if (checkShopFightMajority()) return;
   const connected = activeConnectedPlayers();
   const allDone = connected.every((pl) => state.pendingShop.donePlayers[state.players.indexOf(pl)]);
   if (allDone) {
@@ -1472,7 +1562,13 @@ function showShopModal() {
 
   const quote = document.createElement("div");
   quote.className = "arena-quote";
-  quote.textContent = isDone ? '"waiting on ur slow friends..."' : '"down down, prices are down (mostly)"';
+  const voteCount = state.pendingShop.fightVotes ? Object.keys(state.pendingShop.fightVotes).length : 0;
+  quote.textContent =
+    voteCount > 0
+      ? '"...did somebody just reach over my counter?!"'
+      : isDone
+      ? '"waiting on ur slow friends..."'
+      : '"down down, prices are down (mostly)"';
   infoCol.appendChild(quote);
 
   const coinIconHtml = `<img src="webp/coin.webp" class="coin-icon" alt="$" />`;
@@ -1491,7 +1587,19 @@ function showShopModal() {
     art.appendChild(img);
   });
 
-  if (isDone) return;
+  if (isDone) {
+    if (voteCount > 0) {
+      const joinFightBtn = document.createElement("button");
+      joinFightBtn.className = "modal-btn modal-btn-red";
+      joinFightBtn.textContent = `JOIN FIGHT MERCHANT VOTE 🔫 (${voteCount})`;
+      joinFightBtn.onclick = () => {
+        if (net.mode === "client") sendClientAction({ action: "shopFightMerchant" });
+        else applyShopFightMerchant(myIdx);
+      };
+      els.arenaNode.appendChild(joinFightBtn);
+    }
+    return;
+  }
 
   const panel = document.createElement("div");
   panel.className = "arena-panel";
@@ -1664,6 +1772,9 @@ function showShopModal() {
 
   panel.appendChild(extraGrid);
 
+  const bottomRow = document.createElement("div");
+  bottomRow.className = "shop-bottom-actions";
+
   const leaveBtn = document.createElement("button");
   leaveBtn.className = "modal-btn";
   leaveBtn.textContent = "leave shop";
@@ -1672,7 +1783,25 @@ function showShopModal() {
     if (net.mode === "client") sendClientAction({ action: "shopLeave" });
     else applyShopLeave(myIdx);
   };
-  els.arenaNode.appendChild(leaveBtn);
+  bottomRow.appendChild(leaveBtn);
+
+  const myFightVote = Boolean(state.pendingShop.fightVotes && state.pendingShop.fightVotes[myIdx]);
+  const fightBtn = document.createElement("button");
+  fightBtn.className = `modal-btn modal-btn-red${myFightVote ? " vote-picked" : ""}`;
+  fightBtn.textContent =
+    activeConnectedPlayers().length > 1
+      ? myFightVote
+        ? `CANCEL FIGHT VOTE (${voteCount})`
+        : `FIGHT MERCHANT 🔫${voteCount > 0 ? ` (${voteCount})` : ""}`
+      : "FIGHT MERCHANT 🔫 (10M HP)";
+  fightBtn.onclick = () => {
+    hideFloatingCardTip();
+    if (net.mode === "client") sendClientAction({ action: "shopFightMerchant" });
+    else applyShopFightMerchant(myIdx);
+  };
+  bottomRow.appendChild(fightBtn);
+
+  els.arenaNode.appendChild(bottomRow);
 }
 
 function openCampfireNode() {
@@ -1885,13 +2014,35 @@ function showCampfireModal() {
 
 function openEventNode() {
   hideTitleScreen();
-  const ev = randomFrom(MYSTERY_EVENTS);
-  const triviaIdx = ev.id === "cash_cab" ? Math.floor(Math.random() * GOOF_TRIVIA_BANK.length) : 0;
-  const briefcases = ev.id === "briefcase_deal" ? shuffle(["jackpot", "cash", "goose"]) : null;
+  const gameshows = MYSTERY_EVENTS.filter((e) => e.isGameshow);
+  const ev = Math.random() < 0.65 && gameshows.length > 0 ? randomFrom(gameshows) : randomFrom(MYSTERY_EVENTS);
+  let variantIdx = 0;
+  let briefcases = null;
+  let doors = null;
+
+  if (ev.id === "ac_gameshow") {
+    variantIdx = Math.floor(Math.random() * GAMESHOW_BANKS.ac_gameshow.length);
+  } else if (ev.id === "cash_cab") {
+    variantIdx = Math.floor(Math.random() * GOOF_TRIVIA_BANK.length);
+  } else if (ev.id === "briefcase_deal") {
+    variantIdx = Math.floor(Math.random() * GAMESHOW_BANKS.briefcase_pools.length);
+    briefcases = shuffle(GAMESHOW_BANKS.briefcase_pools[variantIdx].cases);
+  } else if (ev.id === "price_is_wrong") {
+    variantIdx = Math.floor(Math.random() * GAMESHOW_BANKS.price_is_wrong.length);
+  } else if (ev.id === "three_doors") {
+    variantIdx = Math.floor(Math.random() * GAMESHOW_BANKS.three_doors.length);
+    doors = shuffle(GAMESHOW_BANKS.three_doors[variantIdx].doors);
+  } else if (ev.id === "family_brawl") {
+    variantIdx = Math.floor(Math.random() * GAMESHOW_BANKS.family_brawl.length);
+  }
+
   state.pendingEvent = {
     eventId: ev.id,
-    triviaIdx,
+    variantIdx,
+    triviaIdx: ev.id === "cash_cab" ? variantIdx : 0,
     briefcases,
+    doors,
+    pendingAmbush: null,
     results: {},
     donePlayers: {}
   };
@@ -1910,13 +2061,27 @@ function recordEventNote(note) {
   }
 }
 
+function queueEventAmbush(enemies, bannerText, logText, nodeType = "fight") {
+  if (!state.pendingEvent) return;
+  if (!state.pendingEvent.pendingAmbush) {
+    state.pendingEvent.pendingAmbush = {
+      enemies: [...enemies],
+      nodeType,
+      bannerText: bannerText || "AMBUSH!!",
+      logText: logText || "SURPRISE BATTLE!!"
+    };
+  }
+}
+
 function applyEventChoice(playerIdx, choiceId) {
   if (!state.pendingEvent || state.pendingEvent.results[playerIdx] || state.pendingEvent.donePlayers[playerIdx]) return;
   const p = state.players[playerIdx];
   const evId = state.pendingEvent.eventId;
+  const vIdx = state.pendingEvent.variantIdx || 0;
   let resultMsg = "nothing happened.";
   let tone = "info";
   let badge = "DONE";
+  let triggeredBattle = false;
 
   if (evId === "ac_gameshow") {
     if (choiceId === "ac6") {
@@ -1936,29 +2101,142 @@ function applyEventChoice(playerIdx, choiceId) {
       resultMsg = `HOST: "Good taste, Trigger's cool, still no Allied Attack though. Have a consolation prize!" (+18 le coin)`;
       recordEventNote("picked AC7 on the gameshow");
     } else if (choiceId === "armored_core") {
-      p.hp = Math.max(1, p.hp - 9);
-      p.hangoverPending = true;
       playSfx("trombone");
-      triggerScreenFx("fx-hurt", "screen-shake");
       tone = "bad";
-      badge = "TRAPDOOR!";
-      resultMsg = `HOST: "THAT'S A MECH GAME NOT FIGHTER JETS!! WRONG AC!!" *TRAPDOOR OPENS* (Took 9 dmg!)`;
-      recordEventNote("picked Armored Core instead of Ace Combat 6 and fell in a trapdoor");
+      badge = "TRAPDOOR AMBUSH!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "mallcop" }, { typeId: "burglar" }], "TRAPDOOR AMBUSH!!", "You fell through the gameshow trapdoor into a basement brawl!");
+      resultMsg = `HOST: "THAT'S A MECH GAME NOT FIGHTER JETS!! WRONG AC!!" *TRAPDOOR DROPS YOU INTO BATTLE!!*`;
+      recordEventNote("fell through the AC gameshow trapdoor");
     } else if (choiceId === "animal_crossing") {
-      p.hp = Math.max(1, p.hp - 10);
       p.masterDeck.push(makeCard("spam_call", 1));
-      playSfx("trombone");
-      triggerScreenFx("fx-hurt", "screen-shake");
+      playSfx("honk");
       tone = "bad";
       badge = "WRONG GENRE!";
-      resultMsg = `HOST: "ANIMAL CROSSING?! TOM NOOK IS COMING FOR YOUR KNEECAPS!!" (Took 10 dmg & gained Spam Call!)`;
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "goose", variants: ["angry"] }], "HONK AMBUSH!!", "Tom Nook sent an ANGRY GOOSE to collect your kneecaps!!");
+      resultMsg = `HOST: "ANIMAL CROSSING?! TOM NOOK SENT AN ANGRY GOOSE TO FIGHT YOU!!" (+Spam Call & FIGHT!)`;
       recordEventNote("answered Animal Crossing on an Ace Combat gameshow");
+    } else if (choiceId === "tax_evade") {
+      p.bux += 45;
+      p.masterDeck.push(makeCard("tax_evasion", 1));
+      playSfx("win");
+      tone = "good";
+      badge = "GENIUS!";
+      resultMsg = `HOST: "CAYMAN CARPARK APPROVED!!" (+45 le coin & Tax Evasion card!)`;
+      recordEventNote("won the rent gameshow with tax evasion");
+    } else if (choiceId === "tip_landlord") {
+      p.bux += 15;
+      playSfx("cash");
+      tone = "ok";
+      badge = "BOOTLICKER";
+      resultMsg = `HOST: "Weird flex tipping your landlord, here's 15 le coin."`;
+    } else if (choiceId === "buy_jpeg") {
+      playSfx("trombone");
+      tone = "bad";
+      badge = "RUGPULLED!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "cryptobro" }], "CRYPTO AMBUSH!!", "A Crypto Bro jumped on stage to shill his coin by force!!");
+      resultMsg = `HOST: "WRONG!! A CRYPTO BRO JUST RUSHED THE STAGE!!" (PREPARE TO FIGHT!)`;
+    } else if (choiceId === "squat") {
+      playSfx("hit");
+      tone = "bad";
+      badge = "EVICTION FIGHT!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "landlord" }], "LANDLORD AMBUSH!!", "Your Landlord burst through the gameshow curtain!!");
+      resultMsg = `HOST: "OH NO!! YOUR LANDLORD WAS IN THE AUDIENCE!!" (PREPARE TO FIGHT!)`;
+    } else if (choiceId === "snag") {
+      healPlayer(p, 10);
+      p.bux += 35;
+      p.masterDeck.push(makeCard("bunnings_snag", 1));
+      playSfx("win");
+      tone = "good";
+      badge = "AUSSIE ICON!";
+      resultMsg = `HOST: "CORRECT!! ONIONS UNDERNEATH SAVES LIVES!!" (+35 le coin, +10 hp & Bunnings Snag!)`;
+    } else if (choiceId === "kebab") {
+      healPlayer(p, 8);
+      p.bux += 18;
+      playSfx("heal");
+      tone = "ok";
+      badge = "SOLID 2AM!";
+      resultMsg = `HOST: "Respectable 2am choice! +18 le coin & +8 hp."`;
+    } else if (choiceId === "bin_juice") {
+      playSfx("honk");
+      tone = "bad";
+      badge = "IBIS DUEL!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "binchicken" }, { typeId: "racoon" }], "BIN JUICE AMBUSH!!", "Bin Chicken & Racoon heard you mention bin juice!!");
+      resultMsg = `HOST: "YOU SUMMONED A BIN CHICKEN AND RACCOON!!" (PREPARE TO FIGHT!)`;
+    } else if (choiceId === "expired_drink") {
+      p.hp = Math.max(1, p.hp - 6);
+      p.masterDeck.push(makeCard("drink", 1));
+      playSfx("poison");
+      tone = "bad";
+      badge = "ZAPPED!";
+      resultMsg = `HOST: "That can was from 2014! Took 6 dmg, kept the Energy Drink."`;
+    } else if (choiceId === "emu") {
+      p.bux += 45;
+      const r = giveRandomRelic(p, false);
+      playSfx("win");
+      tone = "good";
+      badge = "1932 CHAMP!";
+      resultMsg = r ? `HOST: "UNDEFEATED SINCE 1932!! +45 le coin & relic: ${r.name}!"` : `HOST: "1932 CHAMP!! +75 le coin!"`;
+      if (!r) p.bux += 30;
+    } else if (choiceId === "goose") {
+      playSfx("honk");
+      tone = "bad";
+      badge = "HONK OFF!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "goose" }, { typeId: "emu" }], "BIRD WAR!!", "A Goose & Rogue Emu are fighting YOU to settle the debate!!");
+      resultMsg = `HOST: "AN EMU TOOK THAT PERSONALLY — BOTH BIRDS ARE FIGHTING YOU!!"`;
+    } else if (choiceId === "florida") {
+      p.bux += 20;
+      playSfx("cash");
+      tone = "ok";
+      badge = "FAIR BET!";
+      resultMsg = `HOST: "Strong contender! +20 le coin."`;
+    } else if (choiceId === "mallcop") {
+      playSfx("stun");
+      tone = "bad";
+      badge = "SEGWAY SQUAD!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "mallcop" }], "MALL COP AMBUSH!!", "The Mall Cop thinks you're mocking his segway!!");
+      resultMsg = `HOST: "THE MALL COP IN THE CROWD TOOK OFFENSE!! FIGHT!!"`;
+    } else if (choiceId === "cardboard") {
+      p.bux += 35;
+      healPlayer(p, 8);
+      playSfx("win");
+      tone = "good";
+      badge = "LEGAL!";
+      resultMsg = `HOST: "100% STREET LEGAL!! +35 le coin & +8 hp!"`;
+    } else if (choiceId === "cfa44") {
+      p.bux += 50;
+      p.masterDeck.push(makeCard(randomFrom(DROP_BY_RARITY.rare), 1));
+      playSfx("win");
+      tone = "good";
+      badge = "BASED!";
+      resultMsg = `HOST: "TECHNICALLY NOT BANNED IN THE COLES BYLAWS!! +50 le coin & +1 Rare Card!"`;
+    } else if (choiceId === "fake100") {
+      playSfx("trombone");
+      tone = "bad";
+      badge = "AUDITED!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "taxauditor" }], "ATO AMBUSH!!", "A Tax Auditor burst onto the gameshow stage!!");
+      resultMsg = `HOST: "AN ATO AUDITOR HEARD THAT!! PREPARE TO FIGHT!!"`;
+    } else {
+      playSfx("stun");
+      tone = "bad";
+      badge = "ARRESTED!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "mallcop" }], "SECURITY AMBUSH!!", "Westfield security tackled you on live TV!!");
+      resultMsg = `HOST: "UNLICENSED VOLTAGE!! MALL COP AMBUSH!!"`;
     }
   } else if (evId === "cash_cab") {
-    const qObj = GOOF_TRIVIA_BANK[state.pendingEvent.triviaIdx || 0] || GOOF_TRIVIA_BANK[0];
+    const qObj = GOOF_TRIVIA_BANK[state.pendingEvent.triviaIdx || vIdx || 0] || GOOF_TRIVIA_BANK[0];
     const picked = qObj.options.find((o) => o.id === choiceId) || qObj.options[0];
     resultMsg = picked.note;
-    if (picked.outcome === "best") {
+    const effOutcome = picked.outcomeOverride || picked.outcome;
+    if (effOutcome === "best") {
       tone = "good";
       badge = "CORRECT!";
       playSfx("win");
@@ -1971,18 +2249,46 @@ function applyEventChoice(playerIdx, choiceId) {
       } else if (qObj.id === "oil_ignite") {
         p.bux += 40;
         p.masterDeck.push(makeCard("matchstick", 1));
+      } else if (qObj.id === "drunkard_passive") {
+        p.bux += 40;
+        p.masterDeck.push(makeCard("vodka", 1));
+      } else if (qObj.id === "tax_bill") {
+        p.bux += 40;
+        p.masterDeck.push(makeCard("tax_evasion", 1));
+      } else if (qObj.id === "blue_bullet") {
+        p.bux += 45;
+        p.masterDeck.push(makeCard("gun_ammo", 1));
+      } else if (qObj.id === "manager_boss") {
+        p.bux += 45;
+        p.masterDeck.push(makeCard(randomFrom(DROP_BY_RARITY.uncommon), 1));
+      } else if (qObj.id === "bunnings_lore") {
+        p.bux += 35;
+        p.masterDeck.push(makeCard("bunnings_snag", 1));
+      } else if (qObj.id === "landlord_rent") {
+        p.bux += 40;
       } else {
         p.bux += 45;
         p.masterDeck.push(makeCard(randomFrom(DROP_BY_RARITY.rare), 1));
       }
       recordEventNote("won Cash Cab trivia");
-    } else if (picked.outcome === "ok") {
+    } else if (effOutcome === "ok") {
       tone = "ok";
       badge = "MEH";
       playSfx("cash");
       if (qObj.id === "oil_ignite") healPlayer(p, 5);
-      else p.bux += 10;
-    } else if (picked.outcome === "awful") {
+      else if (qObj.id === "bunnings_lore" && choiceId === "raw") {
+        p.masterDeck.push(makeCard("onion", 1));
+        healPlayer(p, 5);
+      } else p.bux += 12;
+    } else if (effOutcome === "ambush") {
+      tone = "bad";
+      badge = "CAB AMBUSH!";
+      triggeredBattle = true;
+      const ambEn = picked.ambushEnemies || [{ typeId: "drunkguy" }];
+      queueEventAmbush(ambEn, "CASH CAB AMBUSH!!", "You got kicked out of the Cash Cab straight into a fight!!");
+      playSfx("honk");
+      recordEventNote("got ambushed in Cash Cab");
+    } else if (effOutcome === "awful") {
       tone = "bad";
       badge = "EJECTED!";
       p.hp = Math.max(1, p.hp - 10);
@@ -2001,25 +2307,58 @@ function applyEventChoice(playerIdx, choiceId) {
     }
   } else if (evId === "briefcase_deal") {
     if (choiceId === "banker") {
-      p.bux += 18;
+      p.bux += 20;
       playSfx("cash");
       tone = "ok";
       badge = "DEAL!";
-      resultMsg = "You took the Banker's safe offer and walked away with +18 le coin.";
+      resultMsg = "You took the Banker's safe offer and walked away with +20 le coin.";
     } else {
       const idx = Number(choiceId.split("_")[1]) || 0;
-      const inside = (state.pendingEvent.briefcases || ["jackpot", "cash", "goose"])[idx] || "cash";
+      const pool = GAMESHOW_BANKS.briefcase_pools[vIdx] || GAMESHOW_BANKS.briefcase_pools[0];
+      const cases = state.pendingEvent.briefcases || pool.cases;
+      const inside = cases[idx] || "cash";
       if (inside === "jackpot") {
         p.bux += 45;
         const r = giveRandomRelic(p, false);
         playSfx("win");
         tone = "good";
         badge = "JACKPOT!";
-        resultMsg = r
-          ? `BRIEFCASE #${idx + 1} HAD THE JACKPOT!! +45 le coin & relic: ${r.name}!`
-          : `BRIEFCASE #${idx + 1} HAD +75 LE COIN!!`;
+        resultMsg = r ? `BRIEFCASE #${idx + 1} HAD THE JACKPOT!! +45 le coin & relic: ${r.name}!` : `BRIEFCASE #${idx + 1} HAD +75 LE COIN!!`;
         if (!r) p.bux += 30;
         recordEventNote("hit the Briefcase jackpot");
+      } else if (inside === "rare_vault") {
+        p.bux += 50;
+        const cid = randomFrom(DROP_BY_RARITY.rare);
+        p.masterDeck.push(makeCard(cid, 1));
+        playSfx("win");
+        tone = "good";
+        badge = "MEGA VAULT!";
+        resultMsg = `BRIEFCASE #${idx + 1} HAD +50 LE COIN & RARE CARD: ${CARD_LIBRARY[cid].name}!!`;
+      } else if (inside === "relic_only") {
+        const r = giveRandomRelic(p, false);
+        playSfx("win");
+        tone = "good";
+        badge = "RELIC!";
+        resultMsg = r ? `BRIEFCASE #${idx + 1} HAD A RELIC: ${r.name}!!` : `BRIEFCASE #${idx + 1} HAD +55 LE COIN!!`;
+        if (!r) p.bux += 55;
+      } else if (inside === "bullet_case") {
+        if (p.hasGun && p.gunBullets < 6) {
+          p.gunBullets += 1;
+          playSfx("reload");
+          resultMsg = `Briefcase #${idx + 1} had a live bullet — loaded straight into your gun!`;
+        } else {
+          p.masterDeck.push(makeCard("gun_ammo", 1));
+          playSfx("card");
+          resultMsg = `Briefcase #${idx + 1} had 1 Single Bullet card!`;
+        }
+        tone = "good";
+        badge = "AMMO!";
+      } else if (inside === "cash_big") {
+        p.bux += 35;
+        playSfx("cash");
+        tone = "ok";
+        badge = "+35$!";
+        resultMsg = `Briefcase #${idx + 1} had a neat stack of +35 le coin!`;
       } else if (inside === "cash") {
         p.bux += 20;
         healPlayer(p, 5);
@@ -2027,15 +2366,168 @@ function applyEventChoice(playerIdx, choiceId) {
         tone = "ok";
         badge = "NOT BAD";
         resultMsg = `Briefcase #${idx + 1} had a sandwich and +20 le coin (+5 hp).`;
-      } else {
-        p.hp = Math.max(1, p.hp - 7);
+      } else if (inside === "dumpster_fight") {
         playSfx("honk");
-        triggerScreenFx("fx-hurt", "screen-shake");
         tone = "bad";
-        badge = "GOOSE!!";
-        resultMsg = `AN ANGRY GOOSE FLEW OUT OF BRIEFCASE #${idx + 1}!! HONK!! (Took 7 dmg!)`;
-        recordEventNote("got jumped by a briefcase goose");
+        badge = "AMBUSH!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "racoon" }, { typeId: "binchicken" }], "BRIEFCASE AMBUSH!!", "A Raccoon & Bin Chicken burst out of Briefcase #" + (idx + 1) + "!!");
+        resultMsg = `BRIEFCASE #${idx + 1} WAS FULL OF TRASH — A RACCOON & BIN CHICKEN JUMPED OUT!! PREPARE TO FIGHT!!`;
+        recordEventNote("opened a briefcase full of trash animals");
+      } else if (inside === "audit_fight") {
+        playSfx("vine_boom");
+        tone = "bad";
+        badge = "AUDIT TRAP!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "taxauditor" }], "AUDIT AMBUSH!!", "A Tax Auditor climbed out of Briefcase #" + (idx + 1) + "!!");
+        resultMsg = `BRIEFCASE #${idx + 1} WAS AN ATO STING!! A TAX AUDITOR IS FIGHTING YOU!!`;
+        recordEventNote("opened a Tax Auditor briefcase");
+      } else {
+        playSfx("honk");
+        tone = "bad";
+        badge = "GOOSE BATTLE!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "goose", variants: ["angry"] }], "BRIEFCASE GOOSE!!", "An ANGRY GOOSE burst out of Briefcase #" + (idx + 1) + "!!");
+        resultMsg = `AN ANGRY GOOSE FLEW OUT OF BRIEFCASE #${idx + 1}!! HONK!! IT WANTS HANDS — PREPARE TO FIGHT!!`;
+        recordEventNote("got ambushed by a briefcase goose");
       }
+    }
+  } else if (evId === "price_is_wrong") {
+    const item = GAMESHOW_BANKS.price_is_wrong[vIdx] || GAMESHOW_BANKS.price_is_wrong[0];
+    const picked = item.options.find((o) => o.id === choiceId) || item.options[0];
+    if (picked.outcome === "best") {
+      p.bux += 45;
+      const cid = randomFrom(DROP_BY_RARITY.rare);
+      p.masterDeck.push(makeCard(cid, 1));
+      playSfx("win");
+      tone = "good";
+      badge = "EXACT PRICE!!";
+      resultMsg = `DING DING!! Actual price: ${item.realPrice}!! You win +45 le coin & ${CARD_LIBRARY[cid].name}!`;
+      recordEventNote("nailed The Price Is Wrong");
+    } else if (picked.outcome === "ok") {
+      p.bux += 20;
+      playSfx("cash");
+      tone = "ok";
+      badge = "CLOSE!";
+      resultMsg = `Actual price: ${item.realPrice}. Close enough! +20 le coin.`;
+    } else {
+      playSfx("trombone");
+      tone = "bad";
+      badge = "WAY OFF!!";
+      triggeredBattle = true;
+      queueEventAmbush(picked.ambushEnemies || [{ typeId: "karen" }], "STUDIO BOUNCERS!!", "Your terrible price guess enraged the studio!!");
+      resultMsg = `BUZZER!! Actual price was ${item.realPrice}!! THE STUDIO BOUNCERS ARE JUMPING YOU!!`;
+      recordEventNote("got jumped on The Price Is Wrong");
+    }
+  } else if (evId === "three_doors") {
+    if (choiceId === "walk") {
+      healPlayer(p, 7);
+      playSfx("heal");
+      tone = "ok";
+      badge = "SAFE";
+      resultMsg = "You left all 3 suspicious doors shut and stretched (+7 hp).";
+    } else {
+      const idx = Number(choiceId.split("_")[1]) || 0;
+      const pool = GAMESHOW_BANKS.three_doors[vIdx] || GAMESHOW_BANKS.three_doors[0];
+      const doors = state.pendingEvent.doors || pool.doors;
+      const behind = doors[idx] || "upgrade_room";
+      if (behind === "relic_vault") {
+        const r = giveRandomRelic(p, false);
+        playSfx("win");
+        tone = "good";
+        badge = "RELIC VAULT!";
+        resultMsg = r ? `DOOR #${idx + 1} OPENED TO A RELIC VAULT: ${r.name}!!` : `DOOR #${idx + 1} HAD +60 LE COIN!!`;
+        if (!r) p.bux += 60;
+      } else if (behind === "upgrade_room") {
+        for (let i = 0; i < 2 && p.masterDeck.length > 0; i++) randomFrom(p.masterDeck).level += 1;
+        playSfx("tape");
+        tone = "good";
+        badge = "2X UPGRADE!";
+        resultMsg = `DOOR #${idx + 1} HAD A DUCT TAPE BENCH!! Upgraded 2 random cards in your deck!`;
+      } else if (behind === "cash_rare") {
+        p.bux += 55;
+        const cid = randomFrom(DROP_BY_RARITY.rare);
+        p.masterDeck.push(makeCard(cid, 1));
+        playSfx("win");
+        tone = "good";
+        badge = "BIG LOOT!";
+        resultMsg = `DOOR #${idx + 1} HAD +55 LE COIN & ${CARD_LIBRARY[cid].name}!!`;
+      } else if (behind === "heal_ammo") {
+        healPlayer(p, 12);
+        if (p.hasGun && p.gunBullets < 6) p.gunBullets += 1;
+        else p.masterDeck.push(makeCard("gun_ammo", 1));
+        playSfx("reload");
+        tone = "good";
+        badge = "REST & AMMO!";
+        resultMsg = `DOOR #${idx + 1} HAD A MEDKIT & AMMO (+12 hp & +1 bullet)!`;
+      } else if (behind === "relic_cash") {
+        p.bux += 25;
+        const r = giveRandomRelic(p, false);
+        playSfx("win");
+        tone = "good";
+        badge = "JACKPOT!";
+        resultMsg = r ? `DOOR #${idx + 1} HAD +25 LE COIN & RELIC: ${r.name}!` : `DOOR #${idx + 1} HAD +65 LE COIN!`;
+        if (!r) p.bux += 40;
+      } else if (behind === "card_stash") {
+        const c1 = randomFrom(DROP_BY_RARITY.uncommon);
+        const c2 = randomFrom(DROP_BY_RARITY.uncommon);
+        p.masterDeck.push(makeCard(c1, 1), makeCard(c2, 1));
+        playSfx("card");
+        tone = "good";
+        badge = "CARD STASH!";
+        resultMsg = `DOOR #${idx + 1} HAD A SECRET STASH: ${CARD_LIBRARY[c1].name} & ${CARD_LIBRARY[c2].name}!`;
+      } else if (behind === "florida_ambush") {
+        playSfx("vine_boom");
+        tone = "bad";
+        badge = "DOOR AMBUSH!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "floridaman" }], "FLORIDA MAN!!", "Florida Man kicked Door #" + (idx + 1) + " off its hinges!!");
+        resultMsg = `DOOR #${idx + 1} HID AN ANGRY FLORIDA MAN WITH A GATOR!! FIGHT!!`;
+        recordEventNote("opened the Florida Man door");
+      } else if (behind === "goose_squad_ambush") {
+        playSfx("honk");
+        tone = "bad";
+        badge = "HONK SQUAD!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "goose" }, { typeId: "goose" }], "DOUBLE GOOSE!!", "TWO GEESE CHARGED OUT OF DOOR #" + (idx + 1) + "!!");
+        resultMsg = `DOOR #${idx + 1} WAS A GOOSE NEST!! TWO GEESE ARE ATTACKING!!`;
+      } else {
+        playSfx("stun");
+        tone = "bad";
+        badge = "STING OP!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "mallcop" }, { typeId: "burglar" }], "MALL STING!!", "You walked straight into a carpark sting operation!!");
+        resultMsg = `DOOR #${idx + 1} WAS A MALL COP STING!! PREPARE TO FIGHT!!`;
+      }
+    }
+  } else if (evId === "family_brawl") {
+    const qObj = GAMESHOW_BANKS.family_brawl[vIdx] || GAMESHOW_BANKS.family_brawl[0];
+    const picked = qObj.options.find((o) => o.id === choiceId) || qObj.options[0];
+    resultMsg = picked.note;
+    if (picked.outcome === "best") {
+      tone = "good";
+      badge = "#1 ANSWER!!";
+      playSfx("win");
+      p.bux += 45;
+      if (vIdx === 0) p.masterDeck.push(makeCard("shopping_cart", 1));
+      else if (vIdx === 1) giveRandomRelic(p, false);
+      else if (vIdx === 2) p.masterDeck.push(makeCard(randomFrom(DROP_BY_RARITY.rare), 1));
+      else healPlayer(p, 10);
+      recordEventNote("swept Carpark Feud");
+    } else if (picked.outcome === "ok") {
+      tone = "ok";
+      badge = "#2 ANSWER";
+      playSfx("cash");
+      p.bux += 20;
+      if (vIdx === 0) healPlayer(p, 6);
+      if (vIdx === 2) p.masterDeck.push(makeCard("fake_bill", 1));
+    } else {
+      tone = "bad";
+      badge = "STRIKE OUT!!";
+      triggeredBattle = true;
+      queueEventAmbush(picked.ambushEnemies || [{ typeId: "burglar" }], "FEUD BRAWL!!", "Carpark Feud turned into an actual brawl!!");
+      playSfx("trombone");
+      recordEventNote("started a brawl on Carpark Feud");
     }
   } else if (evId === "wheel_of_chaos") {
     if (choiceId === "leave") {
@@ -2048,7 +2540,7 @@ function applyEventChoice(playerIdx, choiceId) {
       const rigged = choiceId === "spin_rigged" && p.bux >= 25;
       if (rigged) p.bux -= 25;
       const goodOutcomes = ["mega_cash", "relic", "bullet", "upgrade"];
-      const allOutcomes = [...goodOutcomes, "ambush", "ticket"];
+      const allOutcomes = [...goodOutcomes, "whammy_fight", "ticket"];
       const roll = randomFrom(rigged ? goodOutcomes : allOutcomes);
       if (roll === "mega_cash") {
         p.bux += 75;
@@ -2082,14 +2574,14 @@ function applyEventChoice(playerIdx, choiceId) {
         tone = "good";
         badge = "UPGRADE x2!";
         resultMsg = "WHEEL LANDED ON DUCT TAPE!! Upgraded 2 random cards in your deck!";
-      } else if (roll === "ambush") {
-        p.hp = Math.max(1, p.hp - 8);
-        playSfx("playerHurt");
-        triggerScreenFx("fx-hurt", "screen-shake");
+      } else if (roll === "whammy_fight") {
+        playSfx("vine_boom");
         tone = "bad";
-        badge = "WHAMMY!";
-        resultMsg = "WHEEL LANDED ON 'PUNCHED BY CARNIE'!! Took 8 dmg!";
-        recordEventNote("got punched by a carnie");
+        badge = "WHAMMY BATTLE!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "drunkguy" }, { typeId: "burglar" }], "WHEEL WHAMMY!!", "The Carnie unleashed his carpark goons on you!!");
+        resultMsg = "WHEEL LANDED ON 'JUMPED BY CARNIES'!! PREPARE TO FIGHT!!";
+        recordEventNote("spun a Whammy Fight on the Wheel");
       } else {
         p.bux += 35;
         p.masterDeck.push(makeCard("parking_ticket", 1));
@@ -2119,13 +2611,13 @@ function applyEventChoice(playerIdx, choiceId) {
         resultMsg = `Scanned a ${CARD_LIBRARY[cardId].name} as Brown Onions ($0.40) and walked right out!`;
         recordEventNote("scanned a rare card as brown onions at Coles");
       } else {
-        p.hp = Math.max(1, p.hp - 7);
         p.masterDeck.push(makeCard("parking_ticket", 1));
         playSfx("stun");
-        triggerScreenFx("fx-hurt", "screen-shake");
         tone = "bad";
-        badge = "ALARM!!";
-        resultMsg = "RED LIGHT FLASHING!! Mall Cop tackled you (-7 dmg & Parking Ticket)!";
+        badge = "ALARM AMBUSH!!";
+        triggeredBattle = true;
+        queueEventAmbush([{ typeId: "mallcop" }], "SHOPLIFTING ALARM!!", "Red light flashing! Mall Cop blocked the Coles exit!!");
+        resultMsg = "RED LIGHT FLASHING!! MALL COP BLOCKED THE EXIT!! (+Parking Ticket & FIGHT!)";
         recordEventNote("got busted at Coles self-checkout");
       }
     } else if (choiceId === "snag") {
@@ -2153,14 +2645,12 @@ function applyEventChoice(playerIdx, choiceId) {
         resultMsg = "Florida Man pulled out an alligator... you lost 20 le coin.";
       }
     } else if (choiceId === "jump_in") {
-      p.hp = Math.max(1, p.hp - 6);
-      const r = giveRandomRelic(p, false);
-      playSfx("hit");
-      triggerScreenFx("fx-hurt", "screen-shake");
-      tone = "good";
-      badge = "BRAWLED!";
-      resultMsg = r ? `You threw hands (-6 hp) and won a RELIC: ${r.name}!` : "You threw hands (-6 hp) and looted +40 le coin!";
-      if (!r) p.bux += 40;
+      playSfx("vine_boom");
+      tone = "bad";
+      badge = "RING FIGHT!!";
+      triggeredBattle = true;
+      queueEventAmbush([{ typeId: "goose", rank: "elite" }, { typeId: "floridaman" }], "FIGHT CLUB!!", "You hopped into the chalk circle! Win for an Elite Relic!", "elite");
+      resultMsg = "YOU STEPPED INTO THE CHALK CIRCLE!! Beat the Goose & Florida Man for an ELITE RELIC!!";
       recordEventNote("jumped into carpark fight club");
     } else {
       healPlayer(p, 7);
@@ -2264,7 +2754,7 @@ function applyEventChoice(playerIdx, choiceId) {
     }
   }
 
-  state.pendingEvent.results[playerIdx] = { msg: resultMsg, tone, badge };
+  state.pendingEvent.results[playerIdx] = { msg: resultMsg, tone, badge, triggeredBattle };
   log(`${p.name}: ${resultMsg}`);
   syncOnline();
   render();
@@ -2283,8 +2773,13 @@ function checkEventComplete() {
   const connected = activeConnectedPlayers();
   const allDone = connected.every((pl) => state.pendingEvent.donePlayers[state.players.indexOf(pl)]);
   if (allDone) {
+    const ambush = state.pendingEvent.pendingAmbush;
     state.pendingEvent = null;
-    openPathChoices();
+    if (ambush && ambush.enemies && ambush.enemies.length > 0) {
+      startCustomBattle(state.wave, ambush);
+    } else {
+      openPathChoices();
+    }
   } else {
     syncOnline();
     render();
@@ -2297,14 +2792,21 @@ function showEventModal() {
   const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
   const p = state.players[myIdx];
   const ev = MYSTERY_EVENTS.find((m) => m.id === state.pendingEvent.eventId) || MYSTERY_EVENTS[0];
+  const vIdx = state.pendingEvent.variantIdx || 0;
   const res = state.pendingEvent.results[myIdx];
   const isDone = Boolean(state.pendingEvent.donePlayers[myIdx]);
+
+  let dynamicTitle = ev.title;
+  if (ev.id === "ac_gameshow") {
+    const round = GAMESHOW_BANKS.ac_gameshow[vIdx] || GAMESHOW_BANKS.ac_gameshow[0];
+    dynamicTitle = round.title;
+  }
 
   els.arenaNode.innerHTML = "";
 
   const titleBar = document.createElement("div");
   titleBar.className = "arena-title-bar";
-  titleBar.innerHTML = `<h2>${ev.title}</h2><p>${
+  titleBar.innerHTML = `<h2>${dynamicTitle}</h2><p>${
     isDone
       ? "waiting for teammates..."
       : `your le coin: ${p.bux} • your hp: ${p.hp}/${p.maxHp}`
@@ -2316,7 +2818,7 @@ function showEventModal() {
 
   const evImg = document.createElement("img");
   evImg.className = "arena-npc-img hidden";
-  evImg.alt = ev.title;
+  evImg.alt = dynamicTitle;
   loadArt("webp/event.webp", (url) => {
     evImg.src = url;
     evImg.classList.remove("hidden");
@@ -2332,9 +2834,12 @@ function showEventModal() {
   box.appendChild(hostRow);
 
   if (res) {
+    const hasAmbush = Boolean(state.pendingEvent.pendingAmbush);
     const resBanner = document.createElement("div");
     resBanner.className = `event-result-box res-${res.tone || "info"}`;
-    resBanner.innerHTML = `<div class="event-res-badge">${res.badge || "RESULT"}</div><div class="event-res-msg">${res.msg}</div>`;
+    resBanner.innerHTML = `<div class="event-res-badge">${res.badge || "RESULT"}</div>
+      <div class="event-res-msg">${res.msg}</div>
+      ${hasAmbush ? `<div class="event-ambush-tag">⚔️ BATTLE INCOMING!</div>` : ""}`;
     box.appendChild(resBanner);
     npcRow.appendChild(box);
     els.arenaNode.appendChild(npcRow);
@@ -2343,8 +2848,8 @@ function showEventModal() {
       const actions = document.createElement("div");
       actions.className = "arena-actions";
       const contBtn = document.createElement("button");
-      contBtn.className = "modal-btn modal-btn-green";
-      contBtn.textContent = "continue ->";
+      contBtn.className = `modal-btn ${hasAmbush ? "modal-btn-red" : "modal-btn-green"}`;
+      contBtn.textContent = hasAmbush ? "⚔️ START BATTLE ->" : "continue ->";
       contBtn.onclick = () => {
         if (net.mode === "client") sendClientAction({ action: "eventContinue" });
         else applyEventContinue(myIdx);
@@ -2356,8 +2861,41 @@ function showEventModal() {
   }
 
   let choices = ev.choices;
-  if (ev.id === "cash_cab") {
-    const qObj = GOOF_TRIVIA_BANK[state.pendingEvent.triviaIdx || 0] || GOOF_TRIVIA_BANK[0];
+  if (ev.id === "ac_gameshow") {
+    const round = GAMESHOW_BANKS.ac_gameshow[vIdx] || GAMESHOW_BANKS.ac_gameshow[0];
+    const prompt = document.createElement("div");
+    prompt.className = "event-prompt-text";
+    prompt.textContent = round.text;
+    box.appendChild(prompt);
+    choices = round.choices;
+  } else if (ev.id === "cash_cab") {
+    const qObj = GOOF_TRIVIA_BANK[state.pendingEvent.triviaIdx || vIdx || 0] || GOOF_TRIVIA_BANK[0];
+    const prompt = document.createElement("div");
+    prompt.className = "event-prompt-text";
+    prompt.innerHTML = `${ev.text}<div class="event-quiz-q">${qObj.q}</div>`;
+    box.appendChild(prompt);
+    choices = qObj.options.map((o) => ({ id: o.id, label: o.label, cost: 0 }));
+  } else if (ev.id === "briefcase_deal") {
+    const pool = GAMESHOW_BANKS.briefcase_pools[vIdx] || GAMESHOW_BANKS.briefcase_pools[0];
+    const prompt = document.createElement("div");
+    prompt.className = "event-prompt-text";
+    prompt.textContent = `"Three briefcases on a milk crate. ${pool.subtitle}"`;
+    box.appendChild(prompt);
+  } else if (ev.id === "price_is_wrong") {
+    const item = GAMESHOW_BANKS.price_is_wrong[vIdx] || GAMESHOW_BANKS.price_is_wrong[0];
+    const prompt = document.createElement("div");
+    prompt.className = "event-prompt-text";
+    prompt.innerHTML = `${ev.text}<div class="event-quiz-q">ITEM: ${item.item}</div>`;
+    box.appendChild(prompt);
+    choices = item.options.map((o) => ({ id: o.id, label: o.label, cost: 0 }));
+  } else if (ev.id === "three_doors") {
+    const pool = GAMESHOW_BANKS.three_doors[vIdx] || GAMESHOW_BANKS.three_doors[0];
+    const prompt = document.createElement("div");
+    prompt.className = "event-prompt-text";
+    prompt.textContent = pool.intro;
+    box.appendChild(prompt);
+  } else if (ev.id === "family_brawl") {
+    const qObj = GAMESHOW_BANKS.family_brawl[vIdx] || GAMESHOW_BANKS.family_brawl[0];
     const prompt = document.createElement("div");
     prompt.className = "event-prompt-text";
     prompt.innerHTML = `${ev.text}<div class="event-quiz-q">${qObj.q}</div>`;
@@ -2676,7 +3214,7 @@ function showSupportPickModal() {
       const tmpl = ENEMY_TYPES[e.typeId] || {};
       const btn = document.createElement("button");
       btn.className = "modal-btn modal-btn-red support-en-btn";
-      btn.textContent = `${tmpl.name || e.typeId} (${e.hp}/${e.maxHp} HP)`;
+      btn.textContent = `${tmpl.name || e.typeId} (${fmtBigNum(e.hp)}/${fmtBigNum(e.maxHp)} HP)`;
       if (!canPick) btn.disabled = true;
       else {
         btn.onclick = () => {
@@ -2718,7 +3256,7 @@ function showSurrenderModal() {
   const card = document.createElement("div");
   card.className = "surrender-box";
   card.innerHTML = `<div class="surrender-plea">"${sr.plea}"</div>
-    <div class="surrender-meta">${tmpl.name || "Enemy"} • ${enemy ? `${enemy.hp}/${enemy.maxHp} HP` : ""}</div>`;
+    <div class="surrender-meta">${tmpl.name || "Enemy"} • ${enemy ? `${fmtBigNum(enemy.hp)}/${fmtBigNum(enemy.maxHp)} HP` : ""}</div>`;
 
   const voteRow = document.createElement("div");
   voteRow.className = "lobby-list";

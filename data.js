@@ -1215,56 +1215,56 @@ const DROP_BY_RARITY = {
     "stick",
     "stone",
     "baton",
-    "brick",
-    "crowbar",
-    "pocket_lint",
     "trash_lid",
     "tap_water",
     "ice_pack",
     "shield",
     "bandaids",
     "onion",
-    "fire_extinguisher"
+    "fire_extinguisher",
+    "lunchbox",
+    "toilet_paper",
+    "mystery_kebab",
+    "fake_employee_id",
+    "wallet",
+    "vodka",
+    "smoke_grenade"
   ],
   uncommon: [
+    "brick",
+    "crowbar",
+    "pocket_lint",
     "taser",
     "poison",
-    "smoke_grenade",
     "matchstick",
     "slipper",
-    "adrenaline",
     "card_trick",
     "tax_evasion",
-    "flashbang",
-    "mystery_kebab",
     "pizza_slice",
-    "toilet_paper",
     "giveteam_toilet_paper_pack",
-    "lunchbox",
     "giveteammate_heal_potion",
     "ultra_comfy_bed",
     "british_tea",
     "tape",
     "drink",
     "giveteammate_energy_drink",
-    "vodka",
-    "fake_employee_id",
+    "giveteam_6pack_vodka",
     "fake_bill",
-    "wallet",
     "hot_potato",
     "sunscreen",
     "oilrina",
     "bald",
     "impersonate",
     "bunnings_snag",
-    "tinfoil_hat",
     "bribe",
-    "clown_makeup"
+    "clown_makeup",
+    "snatch"
   ],
   rare: [
+    "adrenaline",
+    "flashbang",
+    "tinfoil_hat",
     "rocket_launcher",
-    "giveteam_6pack_vodka",
-    "snatch",
     "owner_10s",
     "polycule",
     "vc_killer",
@@ -1276,6 +1276,14 @@ const DROP_BY_RARITY = {
     "fighter_jet"
   ]
 };
+
+const LATE_GAME_RARES = new Set(["fighter_jet", "owner_10s", "rocket_launcher", "curse_of_ra"]);
+
+["common", "uncommon", "rare"].forEach((rar) => {
+  DROP_BY_RARITY[rar].forEach((id) => {
+    if (CARD_LIBRARY[id]) CARD_LIBRARY[id].rarity = rar;
+  });
+});
 
 const ENEMY_TYPES = {
   burglar: {
@@ -1597,6 +1605,30 @@ const ENEMY_TYPES = {
       { id: "fine", label: "parking fine (+curse)", min: 7, max: 9, addCurse: "parking_ticket", stealBux: 8, line: "slapped a parking ticket on u!" },
       { id: "garnish", label: "wage garnish", min: 9, max: 12, selfBlock: 6, line: "garnished your wages (+6 blk)" }
     ]
+  },
+
+  boss_merchant: {
+    id: "boss_merchant",
+    name: "THE COLES MERCHANT",
+    emoji: "🛒🔫",
+    tier: 5,
+    bossOnly: true,
+    isMerchant: true,
+    maxHp: 10000000,
+    startBlock: 25,
+    attacksPerPlayer: 1,
+    leaveChance: 0,
+    trait: "SECRET BOSS: 10,000,000 HP at Lv1 (scales steeply per level!), carries a Revolver & INFINITE ammo cards (Snatchable, gun is NOT!).",
+    image: "webp/merchant.webp",
+    fallbackImage: "webp/shop.webp",
+    introLines: ["DOWN DOWN, YOUR HP IS DOWN!!", "NO SHOPLIFTING IN MY COLES!!", "I GOT 10 MILLION HP AND INFINITE AMMO KID!!"],
+    hurtLines: ["BARELY A SCRATCH!!", "THAT'S GOING ON YOUR TAB!!", "CLEANUP ON AISLE YOU!!"],
+    moves: [
+      { id: "merchant_shoot", label: "REVOLVER SHOT", min: 16, max: 20, merchantShoot: true, line: "pulled the trigger!!" },
+      { id: "merchant_reload", label: "INFINITE AMMO RELOAD", min: 0, max: 0, merchantReload: true, line: "loaded fresh ammo from his infinite apron!!" },
+      { id: "merchant_pricecheck", label: "PRICE CHECK (-10$)", min: 10, max: 13, stealBux: 10, selfBlock: 12, line: "scanned your forehead (-10$ & +12 blk)" },
+      { id: "merchant_checkout", label: "REGISTER SLAM (+ticket)", min: 13, max: 16, addCurse: "parking_ticket", line: "slammed the cash register on u (+receipt!)" }
+    ]
   }
 };
 
@@ -1608,7 +1640,7 @@ const GOOF_TRIVIA_BANK = [
       { id: "emu", label: "The Rogue Emu", outcome: "best", note: "CORRECT! 1932 legends never lose. +40 le coin & +6 hp!" },
       { id: "goose", label: "The Mega Goose", outcome: "ok", note: "Close vibe, wrong bird. +10 le coin for effort." },
       { id: "binchicken", label: "The Bin Chicken", outcome: "bad", note: "WRONG! A bin chicken stole your chips (-6 dmg)!" },
-      { id: "pigeon", label: "A Street Pigeon", outcome: "bad", note: "WRONG! Poop bomb from above (-6 dmg & embarrassed)!" }
+      { id: "pigeon", label: "A Street Pigeon", outcome: "ambush", ambushEnemies: [{ typeId: "pigeon" }, { typeId: "binchicken" }], note: "WRONG! A Pigeon and Bin Chicken swooped straight into the cab!! FIGHT!!" }
     ]
   },
   {
@@ -1640,22 +1672,242 @@ const GOOF_TRIVIA_BANK = [
       { id: "aircon", label: "Air Conditioner", outcome: "bad", note: "COOL GUESS, STILL WRONG (-6 dmg)!" },
       { id: "aussie", label: "Australian Magpie", outcome: "ok", note: "Honestly just as dangerous. +10 le coin." }
     ]
+  },
+  {
+    id: "drunkard_passive",
+    q: "What does becoming EMBARRASSED do when you play The Drunkard?",
+    options: [
+      { id: "buff", label: "Liquid Courage: +3 bonus ATK instead of -1!", outcome: "best", note: "EXPERT GOOFOLOGIST! +40 le coin & +1 Cheap Vodka!" },
+      { id: "stun", label: "Stuns you for 2 turns", outcome: "bad", note: "WRONG! Drunk Guy stumbled into the cab!! FIGHT!!", outcomeOverride: "ambush" },
+      { id: "heal", label: "Heals 10 HP", outcome: "bad", note: "Nope! (-6 dmg)" },
+      { id: "nothing", label: "Nothing at all", outcome: "ok", note: "Half-credit for guessing. +10 le coin." }
+    ]
+  },
+  {
+    id: "tax_bill",
+    q: "How does the Tax Auditor's 'Tax Bill' attack scale its damage?",
+    options: [
+      { id: "deck", label: "+1 dmg per 3 non-gun cards in your deck", outcome: "best", note: "ATO CERTIFIED! +40 le coin & +1 Tax Evasion!" },
+      { id: "bux", label: "Takes half your le coin", outcome: "ok", note: "Don't give them ideas lol. +10 le coin." },
+      { id: "wave", label: "Deals your current Wave x10", outcome: "bad", note: "NOPE! (-6 dmg)" },
+      { id: "audit", label: "It never deals damage", outcome: "ambush", ambushEnemies: [{ typeId: "taxauditor" }], note: "WRONG! A Tax Auditor just stepped out of the trunk!! FIGHT!!" }
+    ]
+  },
+  {
+    id: "blue_bullet",
+    q: "What makes a BLUE BULLET different from a normal bullet in your revolver?",
+    options: [
+      { id: "aoe", label: "Hits ALL enemies at once (max 1 in gun)", outcome: "best", note: "DEADEYE KNOWLEDGE! +45 le coin & +1 Single Bullet!" },
+      { id: "freeze", label: "Freezes enemies for 3 turns", outcome: "bad", note: "Wrong game! (-6 dmg)" },
+      { id: "heal", label: "Heals your whole party", outcome: "ok", note: "Friendly fire healer? Funny guess, +10 le coin." },
+      { id: "nothing", label: "It's purely cosmetic", outcome: "bad", note: "BRUH! (-7 dmg & Spam Call)" }
+    ]
+  },
+  {
+    id: "manager_boss",
+    q: "What triggers THE FINAL MANAGER (Act 2 Boss) to permanently gain +1 ATK?",
+    options: [
+      { id: "zero", label: "Playing any 0-cost card (other than the gun)", outcome: "best", note: "EMPLOYEE OF THE MONTH! +45 le coin & +1 uncommon card!" },
+      { id: "heal", label: "Healing above 50% HP", outcome: "bad", note: "NOPE! (-6 dmg)" },
+      { id: "block", label: "Gaining more than 10 Block", outcome: "ok", note: "Close guess! +10 le coin." },
+      { id: "karen", label: "Asking for a refund", outcome: "ambush", ambushEnemies: [{ typeId: "karen" }], note: "WRONG! A Karen overheard you and opened the cab door!! FIGHT!!" }
+    ]
+  },
+  {
+    id: "bunnings_lore",
+    q: "CRITICAL AUSSIE SAFETY QUESTION: Where do the onions go on a Bunnings Snag?",
+    options: [
+      { id: "under", label: "UNDER the sausage (official safety ruling)", outcome: "best", note: "OH&S LEGEND!! +35 le coin & +1 Bunnings Snag!" },
+      { id: "top", label: "On top like a reckless rebel", outcome: "ok", note: "Living dangerously! +15 le coin." },
+      { id: "none", label: "No onions at all", outcome: "bad", note: "UN-AUSTRALIAN!! (-6 dmg)" },
+      { id: "raw", label: "Eat the raw onion whole", outcome: "ok", note: "Tony Abbott style! +1 Onions card & +5 HP." }
+    ]
+  },
+  {
+    id: "landlord_rent",
+    q: "What happens if The Landlord uses 'Rent Due' when you have less than 8 le coin?",
+    options: [
+      { id: "bonus", label: "Deals +4 bonus damage instead!", outcome: "best", note: "TENANT RIGHTS EXPERT! +40 le coin!" },
+      { id: "forgive", label: "He politely waives rent for the month", outcome: "ambush", ambushEnemies: [{ typeId: "landlord" }], note: "HAHAHA AS IF!! A Landlord kicked open the cab door!! FIGHT!!" },
+      { id: "card", label: "Steals your highest rarity card", outcome: "bad", note: "Nope! (-6 dmg)" },
+      { id: "sleep", label: "He falls asleep", outcome: "ok", note: "Wishful thinking. +10 le coin." }
+    ]
   }
 ];
+
+const GAMESHOW_BANKS = {
+  ac_gameshow: [
+    {
+      title: "GOOFY GAMESHOW: BEST AC GAME?",
+      text: "\"WELCOME BACK TO WHO WANTS TO KEEP THEIR KNEECAPS!! Answer right for FAT LOOT. Get it wrong and we drop the trapdoor! QUESTION: What is the BEST AC game?!\"",
+      choices: [
+        { id: "ac6", label: "Ace Combat 6: Fires of Liberation", cost: 0 },
+        { id: "ac7", label: "Ace Combat 7: Skies Unknown", cost: 0 },
+        { id: "armored_core", label: "Armored Core VI", cost: 0 },
+        { id: "animal_crossing", label: "Animal Crossing", cost: 0 }
+      ]
+    },
+    {
+      title: "GOOFY GAMESHOW: BEST WAY TO PAY RENT?",
+      text: "\"WELCOME TO FINANCIAL LITERACY NIGHTMARE!! QUESTION: Rent is due in 10 minutes and you have 3 le coin. What do you do?!\"",
+      choices: [
+        { id: "tax_evade", label: "Move your assets to the Cayman Carpark", cost: 0 },
+        { id: "tip_landlord", label: "Politely tip your landlord 20%", cost: 0 },
+        { id: "buy_jpeg", label: "Put the 3 le coin into a 1000x Rugpull Coin", cost: 0 },
+        { id: "squat", label: "Declare Squatter's Rights inside Coles", cost: 0 }
+      ]
+    },
+    {
+      title: "GOOFY GAMESHOW: 2AM SURVIVAL MEAL?",
+      text: "\"HOST: It's 2:14 AM behind Coles and you're on 4 HP. Which meal saves your life?!\"",
+      choices: [
+        { id: "snag", label: "A Fresh Bunnings Snag (Onions Underneath)", cost: 0 },
+        { id: "kebab", label: "Sketchy Garlic-Sauce Mystery Kebab", cost: 0 },
+        { id: "bin_juice", label: "Dumpster Bin Juice Straight From the Source", cost: 0 },
+        { id: "expired_drink", label: "2014 Glowing Energy Drink", cost: 0 }
+      ]
+    },
+    {
+      title: "GOOFY GAMESHOW: CARPARK 1V1 CHAMPION?",
+      text: "\"HOST: Final round! Put 100 le coin on the undisputed heavyweight king of Australia!!\"",
+      choices: [
+        { id: "emu", label: "1932 War-Veteran Rogue Emu", cost: 0 },
+        { id: "goose", label: "Unstoppable Honking Goose", cost: 0 },
+        { id: "florida", label: "Shirtless Florida Man + Service Gator", cost: 0 },
+        { id: "mallcop", label: "Westfield Mall Cop on a Segway", cost: 0 }
+      ]
+    },
+    {
+      title: "GOOFY GAMESHOW: LEGAL SELF-DEFENSE?",
+      text: "\"HOST: A Burglar corners you in Aisle 7. Which of these is 100% street-legal?!\"",
+      choices: [
+        { id: "cardboard", label: "Cardboard Box Armor + Expired Band-Aids", cost: 0 },
+        { id: "cfa44", label: "Throwing an Entire 30-Ton CFA-44 Fighter Jet", cost: 0 },
+        { id: "fake100", label: "Handing Him a Wet Counterfeit $100 Bill", cost: 0 },
+        { id: "taser_mall", label: "Unlicensed 50,000-Volt Taser", cost: 0 }
+      ]
+    }
+  ],
+  briefcase_pools: [
+    {
+      subtitle: "One has a Relic + 45 le coin, one has 20 le coin + snacks, and one has an ANGRY GOOSE ready to fight!",
+      cases: ["jackpot", "cash", "goose_fight"]
+    },
+    {
+      subtitle: "One has a Rare Card + 50 le coin, one has a Free Bullet, and one has a DUMPSTER DUO ambush!",
+      cases: ["rare_vault", "bullet_case", "dumpster_fight"]
+    },
+    {
+      subtitle: "One has a Random Relic, one has 35 le coin, and one is an ATO AUDIT TRAP (instant fight)!",
+      cases: ["relic_only", "cash_big", "audit_fight"]
+    }
+  ],
+  price_is_wrong: [
+    {
+      item: "A 24-Pack of 2020 Panic-Buyer Toilet Paper",
+      realPrice: "$35",
+      options: [
+        { id: "exact", label: "35 le coin (Spot On!)", outcome: "best" },
+        { id: "close", label: "25 le coin", outcome: "ok" },
+        { id: "wild", label: "900 le coin (Crypto Valuation)", outcome: "ambush", ambushEnemies: [{ typeId: "cryptobro" }] }
+      ]
+    },
+    {
+      item: "One Slightly-Used CFA-44 Nosferatu Fighter Jet",
+      realPrice: "$55 (Coles Clearance)",
+      options: [
+        { id: "exact", label: "55 le coin (Down Down Prices Are Down!)", outcome: "best" },
+        { id: "close", label: "100 le coin", outcome: "ok" },
+        { id: "wild", label: "Free if you scan it as Brown Onions", outcome: "ambush", ambushEnemies: [{ typeId: "mallcop" }, { typeId: "karen" }] }
+      ]
+    },
+    {
+      item: "An Authentic Bunnings Sausage Sizzle (With Onions)",
+      realPrice: "$3.50",
+      options: [
+        { id: "exact", label: "$3.50 (Sacred National Standard)", outcome: "best" },
+        { id: "close", label: "$2.50 (2018 Nostalgia Price)", outcome: "ok" },
+        { id: "wild", label: "$24.99 Artisan Brioche Experience", outcome: "ambush", ambushEnemies: [{ typeId: "goose" }, { typeId: "binchicken" }] }
+      ]
+    },
+    {
+      item: "One Glowing Blue Bullet From a Shady Trench Coat",
+      realPrice: "175 le coin",
+      options: [
+        { id: "exact", label: "175 le coin (Shop Sticker Price)", outcome: "best" },
+        { id: "close", label: "120 le coin (With Coupon Book)", outcome: "ok" },
+        { id: "wild", label: "5 le coin & a Firm Handshake", outcome: "ambush", ambushEnemies: [{ typeId: "burglar" }, { typeId: "drunkguy" }] }
+      ]
+    },
+    {
+      item: "One Studio Apartment (Literally a Cardboard Box)",
+      realPrice: "$650/week + Bond",
+      options: [
+        { id: "exact", label: "$650/week (Australian Housing Market)", outcome: "best" },
+        { id: "close", label: "$300/week", outcome: "ok" },
+        { id: "wild", label: "Rent Should Be Affordable", outcome: "ambush", ambushEnemies: [{ typeId: "landlord" }] }
+      ]
+    }
+  ],
+  three_doors: [
+    {
+      intro: "\"BEHIND DOOR #1, #2, AND #3: One hides a Relic Vault, one hides a Duct-Tape Station (+2 Upgrades), and one hides an ANGRY FLORIDA MAN!\"",
+      doors: ["relic_vault", "upgrade_room", "florida_ambush"]
+    },
+    {
+      intro: "\"THREE SKETCHY BACK-ALLEY DOORS: One hides 60 Le Coin + Rare Card, one hides a Free Heal + Bullet, and one hides a GOOSE SQUAD!\"",
+      doors: ["cash_rare", "heal_ammo", "goose_squad_ambush"]
+    },
+    {
+      intro: "\"PICK A DOOR BEHIND COLES: One hides a Random Relic + 25$, one hides a Secret Stash of 2 Uncommon Cards, and one is a MALL COP STING!\"",
+      doors: ["relic_cash", "card_stash", "cop_sting_ambush"]
+    }
+  ],
+  family_brawl: [
+    {
+      q: "WE SURVEYED 100 PEOPLE AT 2AM: Top thing stolen from a Coles Carpark?",
+      options: [
+        { id: "top", label: "#1: A Wobbly Shopping Trolley", outcome: "best", note: "SURVEY SAYS #1 (64 POINTS)!! +45 le coin & +1 Runaway Trolley!" },
+        { id: "mid", label: "#2: Someone's Hot Chips", outcome: "ok", note: "SURVEY SAYS #2 (22 POINTS)! +20 le coin & +6 hp." },
+        { id: "strike", label: "X: Your Dignity", outcome: "ambush", ambushEnemies: [{ typeId: "burglar" }, { typeId: "racoon" }], note: "XXX STRIKE OUT!! The studio audience jumped the stage!! FIGHT!!" }
+      ]
+    },
+    {
+      q: "WE SURVEYED 100 PEOPLE: Worst thing to hear behind you in a dark alley?",
+      options: [
+        { id: "top", label: "#1: A Loud Aggressive 'HONK'", outcome: "best", note: "NUMBER ONE ANSWER (71 POINTS)!! +40 le coin & +1 Random Relic!" },
+        { id: "mid", label: "#2: 'Hey Bro Want To Buy My NFT?'", outcome: "ok", note: "SURVEY SAYS #2 (19 POINTS)! +22 le coin." },
+        { id: "strike", label: "X: Polite Jazz Music", outcome: "ambush", ambushEnemies: [{ typeId: "goose" }, { typeId: "drunkguy" }], note: "XXX WRONG!! An Angry Goose & Drunk Guy ruined the broadcast!! FIGHT!!" }
+      ]
+    },
+    {
+      q: "WE SURVEYED 100 ACCOUNTANTS: Fastest way to trigger an ATO Audit?",
+      options: [
+        { id: "top", label: "#1: Claiming a Fighter Jet as a Work Commute", outcome: "best", note: "DING DING #1 ANSWER!! +50 le coin & +1 Rare Card!" },
+        { id: "mid", label: "#2: Paying Taxes in Counterfeit $100s", outcome: "ok", note: "SURVEY SAYS #2! +20 le coin & +1 Fake Bill." },
+        { id: "strike", label: "X: Filing Honestly On Time", outcome: "ambush", ambushEnemies: [{ typeId: "taxauditor" }], note: "XXX BORING ANSWER!! The ATO Studio Auditor is fighting you!! FIGHT!!" }
+      ]
+    },
+    {
+      q: "WE SURVEYED 100 BIRDS: Best snack in the entire known universe?",
+      options: [
+        { id: "top", label: "#1: Stolen Coles Hot Chips & Bin Juice", outcome: "best", note: "UNANIMOUS #1 (98 BIRDS AGREED)!! +40 le coin & +10 HP!" },
+        { id: "mid", label: "#2: Soggy White Sausage Bread", outcome: "ok", note: "SURVEY SAYS #2! +20 le coin." },
+        { id: "strike", label: "X: Plain Dry Lettuce", outcome: "ambush", ambushEnemies: [{ typeId: "binchicken" }, { typeId: "pigeon" }], note: "XXX OFFENSIVE TO BIRDS!! Bin Chicken & Pigeon rushed the podium!! FIGHT!!" }
+      ]
+    }
+  ]
+};
 
 const MYSTERY_EVENTS = [
   {
     id: "ac_gameshow",
     host: "🎙️ QUIZMASTER",
     badge: "GAMESHOW",
-    title: "GOOFY GAMESHOW: BEST AC GAME?",
-    text: "\"WELCOME BACK TO WHO WANTS TO KEEP THEIR KNEECAPS!! Answer right for FAT LOOT. Get it wrong and we drop the trapdoor! QUESTION: What is the BEST AC game?!\"",
-    choices: [
-      { id: "ac6", label: "Ace Combat 6: Fires of Liberation", cost: 0 },
-      { id: "ac7", label: "Ace Combat 7: Skies Unknown", cost: 0 },
-      { id: "armored_core", label: "Armored Core VI", cost: 0 },
-      { id: "animal_crossing", label: "Animal Crossing", cost: 0 }
-    ]
+    title: "GOOFY GAMESHOW",
+    text: "\"WELCOME BACK TO WHO WANTS TO KEEP THEIR KNEECAPS!!\"",
+    isGameshow: true,
+    choices: []
   },
   {
     id: "cash_cab",
@@ -1663,6 +1915,7 @@ const MYSTERY_EVENTS = [
     badge: "TRIVIA",
     title: "CASH CAB: CARPARK EDITION",
     text: "\"hop in mate, answer this before the meter runs out and i'll hook u up:\"",
+    isGameshow: true,
     isTrivia: true,
     choices: []
   },
@@ -1671,22 +1924,56 @@ const MYSTERY_EVENTS = [
     host: "💼 SUIT GUY",
     badge: "GAMESHOW",
     title: "DEAL OR NO DEAL (ALLEYWAY)",
-    text: "\"Three briefcases on a milk crate. One has a Relic + 45 le coin, one has 20 le coin, and one has an ANGRY GOOSE.\"",
+    text: "\"Three briefcases on a milk crate. Pick a case — careful, one of them is a live ambush!!\"",
+    isGameshow: true,
     choices: [
       { id: "case_0", label: "Open Briefcase #1", cost: 0 },
       { id: "case_1", label: "Open Briefcase #2", cost: 0 },
       { id: "case_2", label: "Open Briefcase #3", cost: 0 },
-      { id: "banker", label: "Take the Banker's safe offer (+18 le coin)", cost: 0 }
+      { id: "banker", label: "Take the Banker's safe offer (+20 le coin)", cost: 0 }
     ]
+  },
+  {
+    id: "price_is_wrong",
+    host: "🏷️ BOB BARKER CLONE",
+    badge: "GAMESHOW",
+    title: "THE PRICE IS WRONG!",
+    text: "\"COME ON DOWN!! Guess the real price of this genuine carpark treasure — guess terribly and face the studio bouncers!!\"",
+    isGameshow: true,
+    choices: []
+  },
+  {
+    id: "three_doors",
+    host: "🚪 SKETCHY HOST",
+    badge: "GAMESHOW",
+    title: "LET'S MAKE A BAD DEAL",
+    text: "\"Pick one of three ominous doors behind Coles — riches or a surprise street fight!\"",
+    isGameshow: true,
+    choices: [
+      { id: "door_0", label: "Open Door #1 (Painted Red)", cost: 0 },
+      { id: "door_1", label: "Open Door #2 (Suspiciously Damp)", cost: 0 },
+      { id: "door_2", label: "Open Door #3 (Made of Cardboard)", cost: 0 },
+      { id: "walk", label: "Walk away safely (+7 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "family_brawl",
+    host: "📺 STEVE HARVEY WIG",
+    badge: "GAMESHOW",
+    title: "CARPARK FEUD!",
+    text: "\"TOP ANSWER ON THE BOARD WINS BIG!! Strike out and the audience jumps you!!\"",
+    isGameshow: true,
+    choices: []
   },
   {
     id: "wheel_of_chaos",
     host: "🎡 CARNIE",
     badge: "WHEEL",
     title: "WHEEL OF POOR DECISIONS",
-    text: "\"step right up!! spin the rusty wheel for glory, guns, or mild bodily harm!!\"",
+    text: "\"step right up!! spin the rusty wheel for glory, guns, or a surprise ambush!!\"",
+    isGameshow: true,
     choices: [
-      { id: "spin_free", label: "Spin the Wheel (FREE - anything can happen!)", cost: 0 },
+      { id: "spin_free", label: "Spin the Wheel (FREE - huge loot OR whammy battle!)", cost: 0 },
       { id: "spin_rigged", label: "Bribe Carnie for Lucky Spin (25 le coin - NO bad outcomes!)", cost: 25 },
       { id: "leave", label: "Walk away (+6 hp)", cost: 0 }
     ]
@@ -1699,7 +1986,7 @@ const MYSTERY_EVENTS = [
     text: "\"UNEXPECTED ITEM IN BAGGING AREA. PLEASE WAIT FOR ASSISTANCE.\"",
     choices: [
       { id: "honest", label: "Pay honestly (15 le coin -> +14 hp & remove a curse)", cost: 15 },
-      { id: "onions", label: "Scan a Rocket Launcher as 'Brown Onions' (60% rare card / 40% alarm!)", cost: 0 },
+      { id: "onions", label: "Scan a Rare Card as 'Brown Onions' (60% steal / 40% MALL COP AMBUSH!)", cost: 0 },
       { id: "snag", label: "Grab a sneaky Bunnings Snag outside (+15 le coin & Bunnings Snag)", cost: 0 }
     ]
   },
@@ -1711,7 +1998,7 @@ const MYSTERY_EVENTS = [
     text: "Behind the dumpsters, a Goose and a Florida Man are squaring up in a chalk circle.",
     choices: [
       { id: "bet_goose", label: "Bet 20 le coin on THE GOOSE (55% win 55 le coin)", cost: 20 },
-      { id: "jump_in", label: "Jump into the ring yourself (-6 hp, get a random RELIC!)", cost: 0 },
+      { id: "jump_in", label: "Jump into the ring & FIGHT them (Elite Fight -> Relic + Loot!)", cost: 0 },
       { id: "watch", label: "Just watch & stretch (+7 hp)", cost: 0 }
     ]
   },

@@ -21,6 +21,7 @@ const state = {
   wave: 1,
   fightsWon: 0,
   nodeType: "fight",
+  isMerchantFight: false,
   endlessMode: false,
   onTitleScreen: false,
   stageMap: null,
@@ -114,6 +115,15 @@ let activeBgLoads = 0;
 const activeLoaders = new Map();
 const pendingImageFails = new Map();
 const bgPreloadQueue = [];
+
+function fmtBigNum(n) {
+  const num = Number(n) || 0;
+  if (num >= 1e12) return `${(num / 1e12).toFixed(1)}T`;
+  if (num >= 1e9) return `${(num / 1e9).toFixed(1)}B`;
+  if (num >= 1e6) return `${(num / 1e6).toFixed(1)}M`;
+  if (num >= 10000) return `${(num / 1e3).toFixed(1)}K`;
+  return String(num);
+}
 
 function toWebpPath(imgPath) {
   if (!imgPath) return "";
@@ -279,7 +289,7 @@ function applyArenaTheme() {
 
   if (state.onTitleScreen) {
     themeCls = "theme-act1";
-  } else if (state.pendingShop) {
+  } else if (state.pendingShop || state.isMerchantFight) {
     themeCls = "theme-shop";
     bgPath = "webp/bg_shop.webp";
   } else if (state.pendingCampfire) {
@@ -294,7 +304,7 @@ function applyArenaTheme() {
     els.waveCorner.classList.toggle("hidden", Boolean(state.onTitleScreen || state.pendingClassPick));
   }
   if (els.waveActTag) {
-    els.waveActTag.textContent = `ACT ${act.act} • ${act.name}`;
+    els.waveActTag.textContent = state.isMerchantFight ? "COLES BOSS FIGHT" : `ACT ${act.act} • ${act.name}`;
   }
 
   body.style.removeProperty("--stage-bg-img");
@@ -411,6 +421,7 @@ function createReputation() {
     nukeKills: 0,
     gunKills: 0,
     slapKills: 0,
+    merchantKills: 0,
     spared: 0,
     fled: 0,
     healedEnemies: 0,
@@ -439,22 +450,20 @@ function isPlayerBossBarEligible(pl) {
   );
 }
 
-function getEligibleBossPlayers() {
-  return (state.players || []).filter((pl) => isPlayerBossBarEligible(pl));
-}
-
 function getGlobalBossBarPlayer() {
-  const bosses = getEligibleBossPlayers();
   const me = viewedPlayer();
-  if (me && isPlayerBossBarEligible(me)) return me;
-  return bosses[0] || null;
+  if (isPlayerBossBarEligible(me)) return me;
+  return state.players.find((pl) => isPlayerBossBarEligible(pl)) || null;
 }
 
 function getPlayerRepTitle(p) {
   const rep = state.reputation || createReputation();
   const pl = p || viewedPlayer() || state.players[0];
+  if ((rep.merchantKills || 0) >= 1) return "MERCHANT SLAYER";
   if (isPlayerBossBarEligible(pl)) return "WALKING BOSS";
+  if ((state.wave || 1) >= 22) return "ENDLESS LEGEND";
   if ((rep.bossesKilled || 0) >= 1 && (rep.kills || 0) >= 6) return "BOSS SLAYER";
+  if ((rep.slapKills || 0) >= 3) return "SLAP MASTER";
   if ((rep.nukeKills || 0) >= 4) return "WAR CRIMINAL";
   if ((rep.gunKills || 0) >= 5) return "TRIGGER HAPPY";
   if ((rep.kills || 0) >= 12) return "SERIAL MENACE";
@@ -580,12 +589,7 @@ function triggerWalkingBossReaction(bossP) {
   if (!inBattle) return;
 
   playSfx("vine_boom", false);
-  const eligible = getEligibleBossPlayers();
-  const bannerText =
-    eligible.length > 1
-      ? `${eligible.length} PLAYERS ARE BOSSES!!`
-      : `${bossP.name.toUpperCase()} IS A BOSS!!`;
-  showBanner(bannerText, "banner-bang", false);
+  showBanner(`${bossP.name.toUpperCase()} IS A BOSS!!`, "banner-bang", false);
   if (net.mode === "client") return;
   livingEnemies().forEach((en) => {
     setEnemyDialog(
@@ -600,68 +604,65 @@ function triggerWalkingBossReaction(bossP) {
 
 function updateBossHpBar(viewedP) {
   const bossEl = document.getElementById("player-boss-hp");
+  const enemyBossEl = document.getElementById("enemy-boss-hp");
   const hudHp = document.getElementById("hud-hp-box");
-  const eligibleBosses =
-    !state.onTitleScreen && !state.pendingClassPick ? getEligibleBossPlayers() : [];
-  const moveMineUp = Boolean(viewedP && isPlayerBossBarEligible(viewedP));
+  const inNode = Boolean(
+    state.onTitleScreen || state.pendingClassPick || state.pendingPath || state.pendingShop || state.pendingCampfire || state.pendingEvent
+  );
+
+  const bossP = !state.onTitleScreen && !state.pendingClassPick ? getGlobalBossBarPlayer() : null;
+  const moveMineUp = Boolean(bossP && viewedP && bossP === viewedP);
+
+  const merchBoss = !inNode ? state.enemies.find((e) => e.hp > 0 && e.typeId === "boss_merchant") : null;
 
   if (hudHp) hudHp.classList.toggle("hidden", moveMineUp);
-  if (els.battleLog) els.battleLog.classList.toggle("under-boss-hp", eligibleBosses.length > 0);
-  if (!bossEl) return;
 
-  bossEl.classList.toggle("hidden", eligibleBosses.length === 0);
-  if (eligibleBosses.length === 0) {
-    bossEl.innerHTML = "";
-    document.documentElement.style.removeProperty("--pbh-offset");
-    return;
+  if (bossEl) {
+    bossEl.classList.toggle("hidden", !bossP);
+    if (bossP) {
+      const titleEl = document.getElementById("pbh-title");
+      const fillEl = document.getElementById("pbh-fill");
+      const textEl = document.getElementById("pbh-text");
+      const blkEl = document.getElementById("pbh-blk");
+      const cls = CLASS_LIBRARY[bossP.classId || "goofball"] || CLASS_LIBRARY.goofball;
+      const repTitle = getPlayerRepTitle(bossP);
+      if (titleEl) titleEl.textContent = `${bossP.name.toUpperCase()}, ${cls.name.toUpperCase()} • ${repTitle}`;
+      if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, (bossP.hp / Math.max(1, bossP.maxHp)) * 100))}%`;
+      if (textEl) textEl.textContent = `${bossP.hp} / ${bossP.maxHp}`;
+      if (blkEl) {
+        blkEl.classList.toggle("hidden", !(bossP.block > 0));
+        blkEl.textContent = `BLK ${bossP.block}`;
+      }
+      if (state.waveMemory && !state.waveMemory.bossModeTriggered) {
+        triggerWalkingBossReaction(bossP);
+      }
+    }
   }
 
-  bossEl.innerHTML = "";
-  eligibleBosses.forEach((bossP) => {
-    const isMe = Boolean(viewedP && bossP === viewedP);
-    const cls = CLASS_LIBRARY[bossP.classId || "goofball"] || CLASS_LIBRARY.goofball;
-    const repTitle = getPlayerRepTitle(bossP);
-
-    const unit = document.createElement("div");
-    unit.className = `pbh-unit${isMe ? " pbh-is-me" : ""}`;
-
-    const titleEl = document.createElement("div");
-    titleEl.className = "pbh-title";
-    titleEl.textContent = `${bossP.name.toUpperCase()}${isMe ? " (YOU)" : ""} • ${cls.name.toUpperCase()} • ${repTitle}`;
-    unit.appendChild(titleEl);
-
-    const row = document.createElement("div");
-    row.className = "pbh-row";
-
-    const bar = document.createElement("div");
-    bar.className = "pbh-bar";
-    const fill = document.createElement("div");
-    fill.className = "pbh-fill";
-    const pct = Math.max(0, Math.min(100, (bossP.hp / Math.max(1, bossP.maxHp)) * 100));
-    fill.style.width = `${pct}%`;
-    const text = document.createElement("span");
-    text.className = "pbh-text";
-    text.textContent = `${bossP.hp} / ${bossP.maxHp}`;
-    bar.appendChild(fill);
-    bar.appendChild(text);
-    row.appendChild(bar);
-
-    if (bossP.block > 0) {
-      const blk = document.createElement("div");
-      blk.className = "pbh-blk";
-      blk.textContent = `BLK ${bossP.block}`;
-      row.appendChild(blk);
+  if (enemyBossEl) {
+    enemyBossEl.classList.toggle("hidden", !merchBoss);
+    enemyBossEl.classList.toggle("below-player-boss", Boolean(merchBoss && bossP));
+    if (merchBoss) {
+      const eTitle = document.getElementById("ebh-title");
+      const eFill = document.getElementById("ebh-fill");
+      const eText = document.getElementById("ebh-text");
+      const eBlk = document.getElementById("ebh-blk");
+      const blueTag = merchBoss.gunBluePos > 0 ? " BLUE!" : "";
+      if (eTitle) eTitle.textContent = `THE COLES MERCHANT • LV ${merchBoss.level || 1} • GUN [${merchBoss.gunBullets || 0}/6${blueTag}] • ∞ AMMO`;
+      if (eFill) eFill.style.width = `${Math.max(0, Math.min(100, (merchBoss.hp / Math.max(1, merchBoss.maxHp)) * 100))}%`;
+      if (eText) eText.textContent = `${merchBoss.hp.toLocaleString()} / ${merchBoss.maxHp.toLocaleString()}`;
+      if (eBlk) {
+        eBlk.classList.toggle("hidden", !(merchBoss.block > 0));
+        eBlk.textContent = `BLK ${merchBoss.block}`;
+      }
     }
+  }
 
-    unit.appendChild(row);
-    bossEl.appendChild(unit);
-  });
-
-  const offset = bossEl.offsetHeight + 14;
-  document.documentElement.style.setProperty("--pbh-offset", `${offset}px`);
-
-  if (state.waveMemory && !state.waveMemory.bossModeTriggered && eligibleBosses.length > 0) {
-    triggerWalkingBossReaction(eligibleBosses[0]);
+  if (els.battleLog) {
+    const both = Boolean(bossP && merchBoss);
+    const single = Boolean(bossP || merchBoss) && !both;
+    els.battleLog.classList.toggle("under-boss-hp", single);
+    els.battleLog.classList.toggle("under-both-boss-hp", both);
   }
 }
 
@@ -969,18 +970,22 @@ function getDialogueCtx(p, enemy = null, extra = {}) {
   const mem = state.waveMemory || createWaveMemory();
   const rmem = state.runMemory || createRunMemory();
   const rep = state.reputation || createReputation();
+  const actInfo = typeof getActInfo === "function" ? getActInfo(state.wave || 1) : { act: 1, name: "2AM CARPARK" };
   const lastHeal = Array.isArray(mem.healEvents) && mem.healEvents.length > 0 ? mem.healEvents[mem.healEvents.length - 1] : null;
   const lastBeef = Array.isArray(mem.beefPairs) && mem.beefPairs.length > 0 ? mem.beefPairs[mem.beefPairs.length - 1] : null;
   const lastPlayedObj = Array.isArray(mem.playedHistory) && mem.playedHistory.length > 0 ? mem.playedHistory[mem.playedHistory.length - 1] : null;
   const enemyTypeCount = enemy && rmem.killedTypeCounts ? (rmem.killedTypeCounts[enemy.typeId] || 0) : 0;
   const lastBoss = rmem.bossesDefeated && rmem.bossesDefeated.length > 0 ? rmem.bossesDefeated[rmem.bossesDefeated.length - 1] : "the boss";
   const lastEvt = rmem.eventNotes && rmem.eventNotes.length > 0 ? rmem.eventNotes[rmem.eventNotes.length - 1] : "did something sketchy";
+  const lastShop = rmem.shopNotes && rmem.shopNotes.length > 0 ? rmem.shopNotes[rmem.shopNotes.length - 1] : "shopped at coles";
+  const lastCamp = rmem.campfireNotes && rmem.campfireNotes.length > 0 ? rmem.campfireNotes[rmem.campfireNotes.length - 1] : "rested at a campfire";
 
   return {
     player: names.player,
     ally: names.ally,
     rep: getPlayerRepTitle(pl),
     totalKills: rep.kills || 0,
+    slapKills: rep.slapKills || 0,
     b: pl ? pl.gunBullets || 0 : 0,
     blue: pl ? pl.gunBluePos || 1 : 1,
     hp: pl ? pl.hp : 0,
@@ -991,6 +996,7 @@ function getDialogueCtx(p, enemy = null, extra = {}) {
     bux: pl ? pl.bux || 0 : 0,
     n: names.totalCount,
     wave: state.wave || 1,
+    actName: actInfo.name || "2AM CARPARK",
     vc: enemy ? getEnemyVariants(enemy).length : 0,
     ehp: enemy ? enemy.hp : 0,
     eblk: enemy ? enemy.block : 0,
@@ -1002,6 +1008,8 @@ function getDialogueCtx(p, enemy = null, extra = {}) {
     killedTypeCount: enemyTypeCount,
     bossName: lastBoss,
     eventNote: lastEvt,
+    shopNote: lastShop,
+    campNote: lastCamp,
     healer: lastHeal ? lastHeal.healer : names.player,
     healedAlly: lastHeal ? lastHeal.ally : names.ally,
     healCard: lastHeal ? lastHeal.card : "band-aids",
@@ -1198,12 +1206,16 @@ function pickWeightedTopicForEnemy(enemy, p, claimedTopics = null) {
     options.push({ key, lines, weight: w });
   };
 
+  if ((rep.merchantKills || 0) >= 1 && REPUTATION_REACTIONS.merchantSlayer) pushOpt("rep_merchslayer", REPUTATION_REACTIONS.merchantSlayer, 11.4);
   if (isPlayerBossBarEligible(p)) pushOpt("rep_bosshp", REPUTATION_REACTIONS.bossHp, 11.2);
+  if ((state.wave || 1) >= 22 && REPUTATION_REACTIONS.endlessLegend) pushOpt("rep_endless", REPUTATION_REACTIONS.endlessLegend, 9.4);
   if ((rep.bossesKilled || 0) >= 1) pushOpt("rep_bossslayer", REPUTATION_REACTIONS.bossSlayer, 9.2);
+  if ((rep.slapKills || 0) >= 3 && REPUTATION_REACTIONS.slapMaster) pushOpt("rep_slap", REPUTATION_REACTIONS.slapMaster, 8.8);
   if (rep.nukeKills >= 4) pushOpt("rep_warcrim", REPUTATION_REACTIONS.warCriminal, 9.6);
   else if (rep.kills >= 8) pushOpt("rep_killer", REPUTATION_REACTIONS.serialKiller, 8.6);
   if (rep.gunKills >= 4) pushOpt("rep_gun", REPUTATION_REACTIONS.triggerHappy, 8.2);
   if (p.bux >= 200) pushOpt("rep_rich", REPUTATION_REACTIONS.billionaire, 7.6);
+  else if (p.bux === 0 && (state.wave || 1) >= 4 && REPUTATION_REACTIONS.brokeHero) pushOpt("rep_broke", REPUTATION_REACTIONS.brokeHero, 6.4);
   if (dm.rc >= 10) pushOpt("rep_rel", REPUTATION_REACTIONS.relicMonster, 8.4);
   if (rep.spared >= 2 && rep.kills <= Math.max(4, rep.spared * 2)) pushOpt("rep_saint", REPUTATION_REACTIONS.pacifist, 6.8);
   if (rep.healedEnemies >= 2) pushOpt("rep_food", REPUTATION_REACTIONS.foodHealer, 7.4);
@@ -1223,7 +1235,13 @@ function pickWeightedTopicForEnemy(enemy, p, claimedTopics = null) {
     pushOpt("mem_pasttype", EXTRA_DIALOGUE.memoryDeep.killedTypePast, 8.4);
   }
   if (rmem.eventNotes && rmem.eventNotes.length > 0) {
-    pushOpt("mem_event", EXTRA_DIALOGUE.memoryDeep.eventPast, 6.2);
+    pushOpt("mem_event", EXTRA_DIALOGUE.memoryDeep.eventPast, 6.4);
+  }
+  if (rmem.shopNotes && rmem.shopNotes.length > 0 && ENEMY_REACTIONS.memoryLines.shopMemory) {
+    pushOpt("mem_shop", ENEMY_REACTIONS.memoryLines.shopMemory, 5.8);
+  }
+  if (rmem.campfireNotes && rmem.campfireNotes.length > 0 && ENEMY_REACTIONS.memoryLines.campMemory) {
+    pushOpt("mem_camp", ENEMY_REACTIONS.memoryLines.campMemory, 5.6);
   }
   if (mem.playedHistory && mem.playedHistory.length > 0) {
     pushOpt("mem_whatplay", EXTRA_DIALOGUE.memoryDeep.whatPlayed, 6.6);
@@ -1240,6 +1258,34 @@ function pickWeightedTopicForEnemy(enemy, p, claimedTopics = null) {
   if (mem.beefPairs && mem.beefPairs.length > 0) pushOpt("mem_beefmem", EXTRA_DIALOGUE.memoryDeep.enemyBeefMem, 5.4);
   if (livingPlayers().length > 1 || (Array.isArray(state.fakePlayers) && state.fakePlayers.length > 0)) {
     pushOpt("mem_team", EXTRA_DIALOGUE.memoryDeep.teammateActions, 4.6);
+  }
+
+  if (!p.hasGun && ENEMY_REACTIONS.situationalPlayer.noGun) {
+    pushOpt("sit_nogun", ENEMY_REACTIONS.situationalPlayer.noGun, 7.4);
+  }
+  if (state.players.length > 1 && state.players.some((pl) => pl.hp <= 0 && !pl.disconnected) && ENEMY_REACTIONS.situationalPlayer.teammateDown) {
+    pushOpt("sit_teamdown", ENEMY_REACTIONS.situationalPlayer.teammateDown, 7.2);
+  }
+  if (state.enemies.length >= 2 && livingEnemies().length === 1 && ENEMY_REACTIONS.situationalEnemy.lastStanding) {
+    pushOpt("sit_laststand", ENEMY_REACTIONS.situationalEnemy.lastStanding, 7.6);
+  }
+  if (enemy.cards && enemy.cards.length > 0 && ENEMY_REACTIONS.situationalEnemy.holdingCards) {
+    pushOpt("sit_pocket", ENEMY_REACTIONS.situationalEnemy.holdingCards, 6.4);
+  }
+  if ((mem.totalCardsPlayed >= 18 || (mem.enemyActions && mem.enemyActions.length >= 8)) && ENEMY_REACTIONS.situationalEnemy.longFight) {
+    pushOpt("sit_longfight", ENEMY_REACTIONS.situationalEnemy.longFight, 6.2);
+  }
+
+  const enVars = getEnemyVariants(enemy);
+  if (enVars.length > 0 && ENEMY_REACTIONS.variantComments) {
+    const vKey = randomFrom(enVars);
+    if (ENEMY_REACTIONS.variantComments[vKey]) {
+      pushOpt("var_" + vKey, ENEMY_REACTIONS.variantComments[vKey], 5.4);
+    }
+  }
+  if (ENEMY_REACTIONS.actComments && typeof getActInfo === "function") {
+    const actNum = Math.min(4, Math.max(1, getActInfo(state.wave || 1).act));
+    pushOpt("act_" + actNum, ENEMY_REACTIONS.actComments["act" + actNum], 4.2);
   }
 
   if (dm.dupCount >= 3) pushOpt("meta_hoard", ENEMY_REACTIONS.deckMeta.hoardCard, 8.8);
@@ -1378,6 +1424,7 @@ function ensureAmbientDialogTimer() {
     const enemy = pickNextSpeaker(candidates);
     const p = displayedPlayer();
     const ctx = getDialogueCtx(p, enemy);
+    const mem = state.waveMemory || createWaveMemory();
     const roll = Math.random();
 
     if (p && roll < 0.56) {
@@ -1385,7 +1432,7 @@ function ensureAmbientDialogTimer() {
       if (lines && setEnemyDialog(enemy, lines, true, ctx, true)) return;
     }
 
-    if (p && roll < 0.88) {
+    if (p && roll < 0.90) {
       const sit = [];
       if (p.hp === 1) {
         enemy._lastDialog = { kind: "lowHpTaunt", ts: Date.now() };
@@ -1393,11 +1440,26 @@ function ensureAmbientDialogTimer() {
       } else if (p.hp > 0 && p.hp <= p.maxHp * 0.35) {
         enemy._lastDialog = { kind: "lowHpTaunt", ts: Date.now() };
         sit.push(...ENEMY_REACTIONS.situationalPlayer.lowHp);
+      } else if (p.hp >= p.maxHp && (mem.totalCardsPlayed >= 8 || (mem.enemyActions && mem.enemyActions.length >= 4)) && ENEMY_REACTIONS.situationalPlayer.fullHpLate) {
+        sit.push(...ENEMY_REACTIONS.situationalPlayer.fullHpLate);
+      }
+      if (!p.hasGun && ENEMY_REACTIONS.situationalPlayer.noGun) {
+        sit.push(...ENEMY_REACTIONS.situationalPlayer.noGun);
+      }
+      if (state.players.length > 1 && state.players.some((pl) => pl.hp <= 0 && !pl.disconnected) && ENEMY_REACTIONS.situationalPlayer.teammateDown) {
+        sit.push(...ENEMY_REACTIONS.situationalPlayer.teammateDown);
+      }
+      if (p.hand && p.hand.some((c) => CARD_LIBRARY[c.id] && CARD_LIBRARY[c.id].curse) && ENEMY_REACTIONS.situationalPlayer.cursedHand) {
+        sit.push(...ENEMY_REACTIONS.situationalPlayer.cursedHand);
       }
       if (p.statuses && p.statuses.embarrassed > 0) {
         sit.push(...(p.classId === "drunkard" ? ENEMY_REACTIONS.situationalPlayer.drunkardEmbarrassed : ENEMY_REACTIONS.situationalPlayer.embarrassed));
       }
-      if (p.statuses && p.statuses.annoyedAtk >= 2) sit.push(...ENEMY_REACTIONS.situationalPlayer.annoyed);
+      if (p.statuses && p.statuses.annoyedAtk >= 4 && ENEMY_REACTIONS.situationalPlayer.highAnnoyed) {
+        sit.push(...ENEMY_REACTIONS.situationalPlayer.highAnnoyed);
+      } else if (p.statuses && p.statuses.annoyedAtk >= 2) {
+        sit.push(...ENEMY_REACTIONS.situationalPlayer.annoyed);
+      }
       if (p.statuses && p.statuses.poisoned > 0) sit.push(...ENEMY_REACTIONS.situationalPlayer.poisoned);
       if (p.block >= 30) sit.push(...ENEMY_REACTIONS.situationalPlayer.megaBlock);
       else if (p.block >= 12) sit.push(...ENEMY_REACTIONS.situationalPlayer.highBlock);
@@ -1405,15 +1467,25 @@ function ensureAmbientDialogTimer() {
       if (p.bux === 0) sit.push(...ENEMY_REACTIONS.situationalPlayer.broke);
       if (p.hand && p.hand.length <= 1) sit.push(...ENEMY_REACTIONS.deckMeta.emptyHand);
       if (p.energy === 0 && p.hand && p.hand.length >= 3) sit.push(...EXTRA_DIALOGUE.gameplayEvents.zeroEnergyLeft);
-      if (enemy.hp > 0 && enemy.hp <= 3) sit.push(...ENEMY_REACTIONS.situationalEnemy.barelyAlive);
+      if (enemy.hp === 1 && ENEMY_REACTIONS.situationalEnemy.oneHp) sit.push(...ENEMY_REACTIONS.situationalEnemy.oneHp);
+      else if (enemy.hp > 0 && enemy.hp <= 3) sit.push(...ENEMY_REACTIONS.situationalEnemy.barelyAlive);
       else if (enemy.hp <= enemy.maxHp * 0.3) sit.push(...ENEMY_REACTIONS.enemyHover.lowHp);
       if (enemy.block >= 10) {
-        enemy._lastDialog = { kind: "bragBlock", ts: Date.now() };
+        enemy._lastDialog = { kind: "blockBrag", ts: Date.now() };
         sit.push(...ENEMY_REACTIONS.situationalEnemy.highBlock);
       }
       if (enemy.evade > 0) {
-        enemy._lastDialog = { kind: "bragEvade", ts: Date.now() };
+        enemy._lastDialog = { kind: "evadeBrag", ts: Date.now() };
         sit.push(...ENEMY_REACTIONS.situationalEnemy.evade);
+      }
+      if (enemy.enraged && ENEMY_REACTIONS.situationalEnemy.enragedBoss) {
+        sit.push(...ENEMY_REACTIONS.situationalEnemy.enragedBoss);
+      }
+      if (state.enemies.length >= 2 && livingEnemies().length === 1 && ENEMY_REACTIONS.situationalEnemy.lastStanding) {
+        sit.push(...ENEMY_REACTIONS.situationalEnemy.lastStanding);
+      }
+      if (enemy.cards && enemy.cards.length > 0 && ENEMY_REACTIONS.situationalEnemy.holdingCards) {
+        sit.push(...ENEMY_REACTIONS.situationalEnemy.holdingCards);
       }
       if (enemy.statuses.oiled > 0) sit.push(...ENEMY_REACTIONS.situationalEnemy.oiled);
       if (enemy.statuses.poisoned >= 6) sit.push(...ENEMY_REACTIONS.situationalEnemy.heavyPoison);
@@ -1444,6 +1516,10 @@ function applyEnvironmentalIntro() {
     if (beefTriggered && i < 2) return;
     const p = aliveP[i % aliveP.length];
     const ctx = getDialogueCtx(p, enemy);
+    if (enemy.typeId === "boss_merchant") {
+      setEnemyDialog(enemy, ENEMY_TYPES.boss_merchant.introLines, false, ctx, true);
+      return;
+    }
     if (i === 0 && ctx.n >= 3 && Math.random() < 0.55) {
       if (setEnemyDialog(enemy, ENEMY_REACTIONS.multiMany, false, ctx, true)) return;
     }
@@ -1499,12 +1575,37 @@ function onHoverEnemyReaction(enemyIdx, actorIdx = null) {
     setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.stunned, true, ctx, false);
     return;
   }
+  if (enemy.hp === 1 && ENEMY_REACTIONS.enemyHover.oneHp) {
+    setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.oneHp, true, ctx, false);
+    return;
+  }
   if (enemy.hp <= enemy.maxHp * 0.3) {
     setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.lowHp, true, ctx, false);
     return;
   }
+  if (enemy.doubleNextAttack && ENEMY_REACTIONS.enemyHover.doubleNext && Math.random() < 0.7) {
+    setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.doubleNext, true, ctx, false);
+    return;
+  }
   if (enemy.statuses.oiled > 0 && Math.random() < 0.65) {
     setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.oiled, true, ctx, false);
+    return;
+  }
+  if (enemy.statuses.poisoned >= 3 && ENEMY_REACTIONS.enemyHover.poisoned && Math.random() < 0.6) {
+    setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.poisoned, true, ctx, false);
+    return;
+  }
+  if (enemy.block >= 10 && ENEMY_REACTIONS.enemyHover.highBlock && Math.random() < 0.6) {
+    enemy._lastDialog = { kind: "blockBrag", ts: now };
+    setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.highBlock, true, ctx, false);
+    return;
+  }
+  if (enemy.statuses.annoyedAtk >= 2 && ENEMY_REACTIONS.enemyHover.annoyed && Math.random() < 0.55) {
+    setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.annoyed, true, ctx, false);
+    return;
+  }
+  if (enemy.rank === "boss" && ENEMY_REACTIONS.enemyHover.boss && Math.random() < 0.5) {
+    setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.boss, true, ctx, false);
     return;
   }
   enemy._lastDialog = { kind: "taunt", ts: now };
@@ -1531,6 +1632,21 @@ function onHoverCardReaction(cardObj, p, fromRemote = false, preferredTargetIdx 
   if (alive.length === 0) return;
 
   const def = CARD_LIBRARY[cardObj.id];
+  const cost = getEffectiveCardCost(p, cardObj);
+  const isTurnOwner = state.players[state.activePlayerIdx] === p;
+  const gunSpent = isTurnOwner && cardObj.id === "gun" && p.gunFiredThisTurn && !hasRelic(p, "instaloader");
+  const cantAfford = isTurnOwner && p.energy < cost;
+
+  if ((gunSpent || cantAfford) && ENEMY_REACTIONS.cardHoverUnplayable) {
+    lastCardHoverReactTs = now;
+    lastCardHoverUid = cardObj.uid;
+    const spk = pickNextSpeaker(alive);
+    const pool = gunSpent ? ENEMY_REACTIONS.cardHoverUnplayable.gunSpent : ENEMY_REACTIONS.cardHoverUnplayable.noEnergy;
+    if (cantAfford) spk._lastDialog = { kind: "unplayableMock", cardId: cardObj.id, ts: now };
+    setEnemyDialog(spk, pool, true, getDialogueCtx(p, spk, { lastCard: def ? def.name : cardObj.id, cost }), false);
+    return;
+  }
+
   const isMassiveAoe =
     Boolean(def && def.aoe) || (cardObj.id === "gun" && p.gunBluePos > 0 && p.gunBullets > 0);
 
@@ -1541,6 +1657,18 @@ function onHoverCardReaction(cardObj, p, fromRemote = false, preferredTargetIdx 
     if (cardObj.id === "biohazard" && en.statuses.poisoned > 0) return "biohazard_poisoned";
     if (cardObj.id === "crowbar" && en.block > 0) return "crowbar_blocked";
     if (cardObj.id === "baton" && en.statuses.stunned > 0) return "baton_stunned";
+    if (cardObj.id === "bribe" && p.bux < 15 && ENEMY_REACTIONS.cardHover.bribe_broke) return "bribe_broke";
+    if (cardObj.id === "snatch" && en.cards && en.cards.length > 0 && ENEMY_REACTIONS.cardHover.snatch_pocket) return "snatch_pocket";
+    if (cardObj.id === "vc_killer" && en.hp <= en.maxHp * 0.5 && en.rank !== "boss" && ENEMY_REACTIONS.cardHover.vc_killer_lowhp) return "vc_killer_lowhp";
+    if (cardObj.id === "tape" && typeof getTapeablePairsInHand === "function" && getTapeablePairsInHand(p, cardObj.uid).length > 0 && ENEMY_REACTIONS.cardHover.tape_ready) return "tape_ready";
+    if (cardObj.id === "stone" && ENEMY_REACTIONS.cardHover.stone_lethal) {
+      const est = previewAtk(p, 7 * (cardObj.level || 1), en, false).val;
+      if (en.hp + en.block <= est) return "stone_lethal";
+    }
+    if (cardObj.id === "uno_reverse" && en.nextMoves && en.nextMoves[0] && !en.nextMoves[0].isTaxBill && ENEMY_REACTIONS.cardHover.uno_reverse_big) {
+      const inc = (en.nextMoves[0].dmg + en.statuses.annoyedAtk) * (en.doubleNextAttack ? 2 : 1);
+      if (inc >= 10) return "uno_reverse_big";
+    }
     return cardObj.id;
   };
 
@@ -1551,6 +1679,8 @@ function onHoverCardReaction(cardObj, p, fromRemote = false, preferredTargetIdx 
       en._lastDialog = { kind: "oilWarn", cardId: cardObj.id, ts: now };
     } else if (hKey === "gun_empty") {
       en._lastDialog = { kind: "emptyGunTaunt", ts: now };
+    } else if (hKey === "bribe_broke") {
+      en._lastDialog = { kind: "brokeBribeMock", ts: now };
     } else if (hKey === "slap" || hKey === "stick" || hKey === "pocket_lint" || hKey === "stone") {
       en._lastDialog = { kind: "weakTaunt", prevCard: def ? def.name : cardObj.id, ts: now };
     }
@@ -1618,6 +1748,15 @@ function tryDialogueFollowUp(speaker, p, cardId, info = {}) {
       const def = CARD_LIBRARY[cardId];
       return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterHoverBeg, false, getDialogueCtx(p, speaker, { lastCard: def ? def.name : cardId }), true);
     }
+    if (prev.kind === "unplayableMock" && prev.cardId === cardId && EXTRA_DIALOGUE.followUp.afterUnplayableMock) {
+      speaker._lastDialog = null;
+      const def = CARD_LIBRARY[cardId];
+      return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterUnplayableMock, false, getDialogueCtx(p, speaker, { lastCard: def ? def.name : cardId }), true);
+    }
+    if (prev.kind === "brokeBribeMock" && cardId === "bribe" && p && p.bux < 15 && EXTRA_DIALOGUE.followUp.afterBrokeBribe) {
+      speaker._lastDialog = null;
+      return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterBrokeBribe, false, getDialogueCtx(p, speaker), true);
+    }
     if (prev.kind === "emptyGunTaunt" && (cardId === "gun_ammo" || cardId === "gun_ammo_blue")) {
       speaker._lastDialog = null;
       return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterEmptyGunReload, false, getDialogueCtx(p, speaker), true);
@@ -1625,6 +1764,10 @@ function tryDialogueFollowUp(speaker, p, cardId, info = {}) {
     if (prev.kind === "blockBrag" && (info.brokeBlock || cardId === "crowbar")) {
       speaker._lastDialog = null;
       return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterBlockBragBreak, false, getDialogueCtx(p, speaker), true);
+    }
+    if (prev.kind === "evadeBrag" && (info.dealt || 0) > 0 && EXTRA_DIALOGUE.followUp.afterEvadeBragHit) {
+      speaker._lastDialog = null;
+      return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterEvadeBragHit, false, getDialogueCtx(p, speaker), true);
     }
     if (prev.kind === "weakTaunt" && (info.dealt || 0) >= 12) {
       speaker._lastDialog = null;
@@ -1706,6 +1849,11 @@ function reactEnemiesToCard(cardId, p = null, preferredTarget = null, info = {})
     other: speaker._lastDialog ? speaker._lastDialog.other : undefined
   });
 
+  if (isSingleTarget && speaker.hp === 1 && (info.dealt || 0) > 0 && EXTRA_DIALOGUE.gameplayEvents.survivedOneHp) {
+    setEnemyDialog(speaker, EXTRA_DIALOGUE.gameplayEvents.survivedOneHp, false, ctx, true);
+    return;
+  }
+
   if (isSingleTarget && hitCount >= 22) {
     speaker._lastDialog = null;
     setEnemyDialog(speaker, EXTRA_DIALOGUE.spamEscalated.tier4, false, ctx, true);
@@ -1713,14 +1861,14 @@ function reactEnemiesToCard(cardId, p = null, preferredTarget = null, info = {})
   }
   if (isSingleTarget && hitCount >= 12) {
     speaker._lastDialog = null;
-    const spKey = speaker.rank === "boss" ? "boss" : speaker.typeId;
+    const spKey = speaker.typeId === "boss_merchant" ? "boss_merchant" : speaker.rank === "boss" ? "boss" : speaker.typeId;
     const pool = EXTRA_DIALOGUE.spamEnemySpecial[spKey] || EXTRA_DIALOGUE.spamEscalated.tier3;
     setEnemyDialog(speaker, pool, false, ctx, true);
     return;
   }
   if (isSingleTarget && hitCount >= 6) {
     speaker._lastDialog = null;
-    const spKey = speaker.rank === "boss" ? "boss" : speaker.typeId;
+    const spKey = speaker.typeId === "boss_merchant" ? "boss_merchant" : speaker.rank === "boss" ? "boss" : speaker.typeId;
     const pool = EXTRA_DIALOGUE.spamEnemySpecial[spKey] || EXTRA_DIALOGUE.spamEscalated.tier2;
     setEnemyDialog(speaker, pool, false, ctx, true);
     return;
@@ -1743,6 +1891,11 @@ function reactEnemiesToCard(cardId, p = null, preferredTarget = null, info = {})
 
   if (p && p.cardsPlayedThisTurn >= 6 && Math.random() < 0.42) {
     setEnemyDialog(speaker, EXTRA_DIALOGUE.gameplayEvents.cardSpamTurn, false, ctx, true);
+    return;
+  }
+
+  if ((cardId === "adrenaline" || cardId === "card_trick") && state.waveMemory && state.waveMemory.totalCardsDrawn >= 10 && Math.random() < 0.45) {
+    setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterDrawSpam, false, ctx, true);
     return;
   }
 
@@ -1775,6 +1928,11 @@ function reactEnemiesToAllyDeath(deadEnemy, killMethod = "normal") {
   const ap = activePlayer();
   const tmpl = ENEMY_TYPES[deadEnemy.typeId];
   const deadName = (tmpl && tmpl.name ? tmpl.name : deadEnemy.typeId).toLowerCase();
+  const lastKill =
+    state.runMemory && Array.isArray(state.runMemory.killedHistory) && state.runMemory.killedHistory.length > 0
+      ? state.runMemory.killedHistory[state.runMemory.killedHistory.length - 1]
+      : null;
+  const wasSlapKill = Boolean(lastKill && lastKill.card === "slap");
 
   survivors.forEach((speaker) => {
     const ctx = getDialogueCtx(ap, speaker, { name: deadName, other: deadName });
@@ -1787,12 +1945,16 @@ function reactEnemiesToAllyDeath(deadEnemy, killMethod = "normal") {
       setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterBeefKill, false, ctx, true);
       return;
     }
-    if (killMethod === "shot") {
+    if (wasSlapKill && ENEMY_REACTIONS.slapKillWitness) {
+      setEnemyDialog(speaker, ENEMY_REACTIONS.slapKillWitness, false, ctx, true);
+    } else if (killMethod === "shot") {
       const bAfter = ap ? ap.gunBullets : 0;
       const pool = bAfter === 0 ? ENEMY_REACTIONS.teammateShotOne : bAfter >= 4 ? ENEMY_REACTIONS.teammateShotFull : ENEMY_REACTIONS.teammateShot;
       setEnemyDialog(speaker, pool, false, ctx, true);
     } else if (killMethod === "nuke") {
       setEnemyDialog(speaker, ENEMY_REACTIONS.teammateNuked, false, ctx, true);
+    } else if (survivors.length === 1 && state.enemies.length >= 2 && ENEMY_REACTIONS.situationalEnemy.lastStanding && Math.random() < 0.45) {
+      setEnemyDialog(speaker, ENEMY_REACTIONS.situationalEnemy.lastStanding, false, ctx, true);
     } else {
       setEnemyDialog(speaker, ENEMY_REACTIONS.teammateDead, false, ctx, true);
     }
@@ -2180,15 +2342,20 @@ function buildEnemyActionDeck(typeId) {
   const deck = [];
   tmpl.moves.forEach((m) => {
     deck.push(m.id);
-    if (!m.stun && !m.addCurse) deck.push(m.id);
+    if (!m.stun && !m.addCurse && !m.merchantReload) deck.push(m.id);
   });
   return shuffle(deck);
 }
 
 function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants = null) {
   const tmpl = ENEMY_TYPES[typeId];
-  const level = rollEnemyLevel(fightNum, nodeType);
-  const variants = Array.isArray(forcedVariants)
+  const isMerchant = Boolean(tmpl && tmpl.isMerchant);
+  const level = isMerchant
+    ? Math.max(1, 1 + Math.floor(Math.max(0, fightNum - 1) / 3) + getPartyThreatBonus())
+    : rollEnemyLevel(fightNum, nodeType);
+  const variants = isMerchant
+    ? []
+    : Array.isArray(forcedVariants)
     ? forcedVariants.filter((v) => v && v !== "normal" && ENEMY_VARIANTS[v])
     : rollEnemyVariants(fightNum, nodeType);
 
@@ -2209,25 +2376,41 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
   hpMult = Math.max(0.5, hpMult);
 
   const playerCount = Math.max(1, livingPlayers().length || state.players.length);
-  let levelHp = Math.round(tmpl.maxHp * (1 + (level - 1) * 0.2));
-  if (nodeType === "elite") levelHp = Math.round(levelHp * 1.2);
-  if (nodeType === "boss" && !tmpl.bossOnly) levelHp = Math.round(levelHp * 1.45);
-  const playerHpMult = 1 + (playerCount - 1) * 0.6;
-  const hp = Math.max(8, Math.round(levelHp * playerHpMult * hpMult));
-  const startBlk = (tmpl.startBlock > 0 ? tmpl.startBlock + (level - 1) * 2 : 0) + varBlock;
+  let hp;
+  let startBlk;
+  if (isMerchant) {
+    const rawMerchantHp = Math.round(
+      10000000 * Math.pow(1.65, Math.max(0, level - 1)) * (1 + (playerCount - 1) * 0.5)
+    );
+    hp = Math.min(1e15, Math.max(10000000, rawMerchantHp));
+    startBlk = 25 + (level - 1) * 15;
+  } else {
+    let levelHp = Math.round(tmpl.maxHp * (1 + (level - 1) * 0.2));
+    if (nodeType === "elite") levelHp = Math.round(levelHp * 1.2);
+    if (nodeType === "boss" && !tmpl.bossOnly) levelHp = Math.round(levelHp * 1.45);
+    const playerHpMult = 1 + (playerCount - 1) * 0.6;
+    hp = Math.max(8, Math.round(levelHp * playerHpMult * hpMult));
+    startBlk = (tmpl.startBlock > 0 ? tmpl.startBlock + (level - 1) * 2 : 0) + varBlock;
+  }
 
   const hiddenCards = [];
-  if (typeId === "burglar" && Math.random() < 0.4) {
+  if (isMerchant) {
+    hiddenCards.push(makeCard("gun_ammo", 1), makeCard("gun_ammo", 1), makeCard("gun_ammo", 1));
+  } else if (typeId === "burglar" && Math.random() < 0.4) {
     hiddenCards.push(makeCard(randomFrom(["wallet", "stone", "stick", "slap", "onion", "bandaids"])));
   }
 
   const enemy = {
     uid: uidCounter++,
     typeId,
+    isMerchant,
+    hasMerchantGun: isMerchant,
+    gunBullets: isMerchant ? 2 : 0,
+    gunBluePos: 0,
     variantId: variants[0] || "normal",
     variants,
     level,
-    rank: nodeType,
+    rank: isMerchant ? "boss" : nodeType,
     hp,
     maxHp: hp,
     block: startBlk,
@@ -2270,6 +2453,11 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
 
 function pickAllowedEnemyMove(enemy) {
   const tmpl = ENEMY_TYPES[enemy.typeId];
+  if (enemy.typeId === "boss_merchant" && (enemy.gunBullets || 0) <= 0) {
+    const reloadMove = tmpl.moves.find((m) => m.merchantReload);
+    if (reloadMove) return reloadMove;
+  }
+
   if (!Array.isArray(enemy.actionDeck)) enemy.actionDeck = buildEnemyActionDeck(enemy.typeId);
   if (!Array.isArray(enemy.actionDiscard)) enemy.actionDiscard = [];
 
@@ -2281,7 +2469,11 @@ function pickAllowedEnemyMove(enemy) {
   const p = activePlayer() || viewedPlayer();
   const rep = state.reputation || createReputation();
   const fear = computeEnemyFear(enemy);
-  const canUse = (m) => !(enemy.taserCooldown > 0 && m.stun);
+  const canUse = (m) => {
+    if (enemy.taserCooldown > 0 && m.stun) return false;
+    if (enemy.typeId === "boss_merchant" && m.merchantReload && (enemy.gunBullets || 0) >= 6) return false;
+    return true;
+  };
 
   const pickMatchingFromDeck = (pred, chance) => {
     if (Math.random() >= chance) return null;
@@ -2330,14 +2522,20 @@ function pickAllowedEnemyMove(enemy) {
     }
   }
 
-  const allowed = enemy.taserCooldown > 0 ? tmpl.moves.filter((m) => !m.stun) : tmpl.moves;
+  const allowed = tmpl.moves.filter(canUse);
   return randomFrom(allowed.length > 0 ? allowed : tmpl.moves);
 }
 
 function rollEnemyMoves(enemy) {
   const move = pickAllowedEnemyMove(enemy);
-  const lvlBonus = enemy.level - 1 + (enemy.rank === "boss" ? 1 : 0);
-  const dmg = move.isTaxBill ? move.base + lvlBonus : randomInt(move.min, move.max) + lvlBonus;
+  const lvlBonus = enemy.typeId === "boss_merchant"
+    ? (enemy.level - 1) * 4
+    : enemy.level - 1 + (enemy.rank === "boss" ? 1 : 0);
+  const dmg = move.isTaxBill
+    ? move.base + lvlBonus
+    : move.merchantReload
+    ? 0
+    : randomInt(move.min, move.max) + lvlBonus;
   enemy.nextMoves = [{ ...move, dmg }];
 
   if (enemy.statuses.stunned > 0) {
@@ -2351,7 +2549,15 @@ function rollEnemyMoves(enemy) {
   const times = enemy.attacksPerPlayer * totalPlayers;
   const xTag = times > 1 ? ` x${times}` : "";
 
-  if (move.isTaxBill) {
+  if (move.merchantReload) {
+    const blkGain = 15 + (enemy.level - 1) * 5;
+    enemy.intentText = `∞ AMMO RELOAD (+2, +${blkGain} BLK)`;
+  } else if (move.merchantShoot) {
+    const b = enemy.gunBullets || 0;
+    const blueTag = enemy.gunBluePos > 0 ? " BLUE!" : "";
+    const shown = (dmg + bonus) * mult;
+    enemy.intentText = `REVOLVER [${b}/6${blueTag}]: ${shown}${xTag}`;
+  } else if (move.isTaxBill) {
     enemy.intentText = `${move.label}${mult > 1 ? " [2X]" : ""}${xTag}`;
   } else {
     const shown = (dmg + bonus) * mult;
@@ -2604,6 +2810,7 @@ function startRunWithNames(names) {
   state.wave = 1;
   state.fightsWon = 0;
   state.nodeType = "fight";
+  state.isMerchantFight = false;
   state.endlessMode = false;
   state.stageMap = null;
   if (!Array.isArray(state.fakePlayers)) state.fakePlayers = [];
@@ -2649,12 +2856,13 @@ function startNewRun() {
   startRunWithNames([soloName]);
 }
 
-function startBattle(waveNum, nodeType = "fight") {
+function initBattlePlayersAndStart(waveNum, nodeType, enemiesList, opts = {}) {
   if (typeof hideTitleScreen === "function") hideTitleScreen();
   pendingSurrenderResolver = null;
   dialogueLockUntil = Date.now() + 2600;
   state.wave = waveNum;
   state.nodeType = nodeType;
+  state.isMerchantFight = Boolean(opts.isMerchantFight);
   state.busy = false;
   if (!state.stageMap && typeof generateStageMap === "function") {
     state.stageMap = generateStageMap(waveNum);
@@ -2662,7 +2870,10 @@ function startBattle(waveNum, nodeType = "fight") {
   if (!state.reputation) state.reputation = createReputation();
   if (!state.runMemory) state.runMemory = createRunMemory();
   state.waveMemory = createWaveMemory();
-  state.chatLog = [{ _hid: historyEntryCounter++, kind: "wave", text: `WAVE ${waveNum}${nodeType === "boss" ? " (BOSS)" : nodeType === "elite" ? " (ELITE)" : ""}` }];
+  const waveHeader = opts.isMerchantFight
+    ? `SECRET BOSS: THE COLES MERCHANT (W${waveNum})`
+    : `WAVE ${waveNum}${nodeType === "boss" ? " (BOSS)" : nodeType === "elite" ? " (ELITE)" : ""}`;
+  state.chatLog = [{ _hid: historyEntryCounter++, kind: "wave", text: waveHeader }];
   state.pendingClassPick = null;
   state.pendingTape = null;
   state.pendingAllyPick = null;
@@ -2681,7 +2892,7 @@ function startBattle(waveNum, nodeType = "fight") {
   if (typeof closeMapOverlay === "function") closeMapOverlay();
   net.hoverStates = {};
 
-  state.enemies = spawnWaveEnemies(waveNum, nodeType);
+  state.enemies = enemiesList;
   state.targetEnemyIdx = 0;
 
   let anyScammer = false;
@@ -2744,7 +2955,7 @@ function startBattle(waveNum, nodeType = "fight") {
   }
 
   applyEnvironmentalIntro();
-  if (triggeredStartRelics.length > 0) {
+  if (triggeredStartRelics.length > 0 && !opts.isMerchantFight) {
     recordRelicTrigger(randomFrom(triggeredStartRelics), state.players[0], 0.85);
   }
 
@@ -2753,15 +2964,43 @@ function startBattle(waveNum, nodeType = "fight") {
   const tag = nodeType === "boss" ? "BOSS WAVE" : nodeType === "elite" ? "ELITE WAVE" : `wave ${state.wave}`;
   const threat = getPartyThreatBonus();
   const threatMsg = threat > 0 ? ` • threat +${threat} (enemies scaled up!)` : "";
-  if (nodeType === "boss") {
+  if (opts.bannerText) {
+    playSfx("vine_boom");
+    showBanner(opts.bannerText, "banner-bang");
+  } else if (nodeType === "boss" && state.enemies[0]) {
     playSfx("vine_boom");
     showBanner(`${ENEMY_TYPES[state.enemies[0].typeId].name}!!`, "banner-bang");
   }
-  log(`${tag} started!${threatMsg}`, { kind: "sys" });
+  log(opts.logText || `${tag} started!${threatMsg}`, { kind: "sys" });
   renderHistoryLog();
   priorityPreloadForBattle();
   beginPlayerTurn();
   if (typeof autoSaveRun === "function") autoSaveRun(true);
+}
+
+function startBattle(waveNum, nodeType = "fight") {
+  const enemiesList = spawnWaveEnemies(waveNum, nodeType);
+  initBattlePlayersAndStart(waveNum, nodeType, enemiesList, {});
+}
+
+function startCustomBattle(waveNum, config = {}) {
+  const f = Math.max(1, state.fightsWon + 1);
+  const nodeType = config.nodeType || "fight";
+  const specs = Array.isArray(config.enemies) && config.enemies.length > 0 ? config.enemies : [{ typeId: "goose" }];
+  const enemiesList = specs.map((spec, idx) =>
+    createEnemy(
+      spec.typeId,
+      idx,
+      f,
+      spec.rank || nodeType,
+      Array.isArray(spec.variants) ? spec.variants : null
+    )
+  );
+  initBattlePlayersAndStart(waveNum, nodeType, enemiesList, {
+    bannerText: config.bannerText || "AMBUSH!!",
+    logText: config.logText || "surprise ambush battle!",
+    isMerchantFight: Boolean(config.isMerchantFight)
+  });
 }
 
 function getEffectiveMaxEnergy(p) {
@@ -3026,6 +3265,7 @@ function damageEnemy(enemy, amount, ignoreBlock = false, attacker = null, killMe
     ensureWaveMemory();
     state.reputation.kills += 1;
     state.reputation.killedByType[enemy.typeId] = (state.reputation.killedByType[enemy.typeId] || 0) + 1;
+    if (enemy.typeId === "boss_merchant") state.reputation.merchantKills = (state.reputation.merchantKills || 0) + 1;
     if (enemy.rank === "boss") state.reputation.bossesKilled += 1;
     if (enemy.rank === "elite") state.reputation.elitesKilled += 1;
     if (cardId === "slap") state.reputation.slapKills = (state.reputation.slapKills || 0) + 1;
@@ -4321,10 +4561,25 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     if (state.waveMemory) state.waveMemory.snatchAttempts += 1;
     if (target && Math.random() * 100 < finalChance) {
       if (state.waveMemory) state.waveMemory.snatchSuccesses += 1;
-      if (target.cards.length > 0) {
+      if (target.typeId === "boss_merchant") {
+        const ammoIdx = target.cards.findIndex((c) => c.id === "gun_ammo" || c.id === "gun_ammo_blue");
+        const stolen =
+          ammoIdx !== -1
+            ? target.cards.splice(ammoIdx, 1)[0]
+            : makeCard(Math.random() < 0.12 ? "gun_ammo_blue" : "gun_ammo", 1);
+        target.cards.push(makeCard(Math.random() < 0.12 ? "gun_ammo_blue" : "gun_ammo", 1));
+        if (p.hand.length < 12) p.hand.push(stolen);
+        else p.discardPile.push(stolen);
+        const mLines = (ENEMY_REACTIONS.merchantSpecial && ENEMY_REACTIONS.merchantSpecial.snatchedAmmo) || ENEMY_REACTIONS.cardPlayed.snatch;
+        setEnemyDialog(target, mLines, false, getDialogueCtx(p, target), true);
+        playSfx("snatch");
+        showBanner("SNATCHED AMMO!", "banner-bang");
+        log(`${p.name} snatched ${CARD_LIBRARY[stolen.id].name} from Merchant's infinite ammo apron!`);
+      } else if (target.cards.length > 0) {
         const stealIdx = Math.floor(Math.random() * target.cards.length);
         const stolen = target.cards.splice(stealIdx, 1)[0];
-        p.hand.push(stolen);
+        if (p.hand.length < 12) p.hand.push(stolen);
+        else p.discardPile.push(stolen);
         setEnemyDialog(target, ENEMY_REACTIONS.cardPlayed.snatch, false, getDialogueCtx(p, target), true);
         playSfx("snatch");
         showBanner("SNATCHED!", "banner-bang");
@@ -4571,15 +4826,18 @@ function fireGun(p, target, freeSpeedload = false, enemyAnchor = null) {
     p.energy = freeSpeedload ? p.energy : 0;
     playSfx("bang");
     triggerScreenFx("fx-blue-bang", "screen-shake-hard");
-    showBanner("BLUE SHOT!! ALL DEAD!!", "banner-blue");
-    state.enemies.forEach((e, idx) => {
+    showBanner("BLUE SHOT!!", "banner-blue");
+state.enemies.forEach((e, idx) => {
       if (e.hp > 0) {
         damageEnemy(e, 9999, true, p, "nuke", "gun");
         spawnExplosionFx({ kind: "enemy", idx }, "BLUE!");
-        spawnFloatText("OBLITERATED!", "fp-blk", true, { kind: "enemy", idx });
+        spawnFloatText(e.hp > 0 ? "-9,999!!" : "OBLITERATED!", "fp-blk", true, { kind: "enemy", idx });
+        if (e.hp > 0 && e.typeId === "boss_merchant" && ENEMY_REACTIONS.merchantSpecial) {
+          setEnemyDialog(e, ENEMY_REACTIONS.merchantSpecial.surviveGun, false, getDialogueCtx(p, e), true);
+        }
       }
     });
-    log(`${p.name}: BLUE BULLET!! obliterated EVERY enemy!${keepBullet ? " (kept shell!)" : ""}`);
+    log(`${p.name}: BLUE BULLET!! blasted EVERY enemy for 9,999 dmg!${keepBullet ? " (kept shell!)" : ""}`);
   } else if (chamber <= p.gunBullets) {
     if (!keepBullet) {
       p.gunBullets -= 1;
@@ -4595,8 +4853,16 @@ function fireGun(p, target, freeSpeedload = false, enemyAnchor = null) {
     showBanner("BANG!!", "banner-bang");
     damageEnemy(target, 9999, true, p, "shot", "gun");
     spawnExplosionFx(enemyAnchor, "BANG!");
-    spawnFloatText(keepBullet ? "BANG! KEPT SHELL!" : "BANG!!", "fp-dmg", true, enemyAnchor);
-    log(`${p.name}: BANG!! instant one-shot${keepBullet ? " (kept bullet!)" : ""}`);
+    spawnFloatText(
+      target.hp > 0 ? "-9,999!!" : keepBullet ? "BANG! KEPT SHELL!" : "BANG!!",
+      "fp-dmg",
+      true,
+      enemyAnchor
+    );
+    if (target.hp > 0 && target.typeId === "boss_merchant" && ENEMY_REACTIONS.merchantSpecial) {
+      setEnemyDialog(target, ENEMY_REACTIONS.merchantSpecial.surviveGun, false, getDialogueCtx(p, target), true);
+    }
+    log(`${p.name}: BANG!! 9,999 dmg${keepBullet ? " (kept bullet!)" : ""}`);
   } else {
     if (!freeSpeedload) p.energy = p.energy <= 1 ? 0 : 1;
     if (hasRelic(p, "hollow_points")) {
@@ -4903,15 +5169,49 @@ async function runEnemyPhase() {
       }
     }
 
+    if (enemy.typeId === "boss_merchant") {
+      while (enemy.cards.filter((c) => c.id === "gun_ammo" || c.id === "gun_ammo_blue").length < 3) {
+        enemy.cards.push(makeCard(Math.random() < 0.12 ? "gun_ammo_blue" : "gun_ammo", 1));
+      }
+      const firstMove = enemy.nextMoves[0] || pickAllowedEnemyMove(enemy);
+      if (firstMove && firstMove.merchantReload) {
+        enemy.attackingNow = true;
+        const added = Math.min(2, 6 - (enemy.gunBullets || 0));
+        enemy.gunBullets = Math.min(6, (enemy.gunBullets || 0) + 2);
+        let gotBlue = false;
+        if (enemy.gunBluePos === 0 && enemy.gunBullets > 0 && Math.random() < 0.18) {
+          enemy.gunBluePos = enemy.gunBullets;
+          gotBlue = true;
+        }
+        const blkGain = 15 + (enemy.level - 1) * 5;
+        enemy.block += blkGain;
+        playSfx("reload");
+        spawnFloatText(gotBlue ? `+${added} BLUE AMMO / +${blkGain} BLK` : `+${added} AMMO / +${blkGain} BLK`, "fp-warn", true, enemyAnchor);
+        if (ENEMY_REACTIONS.merchantSpecial) {
+          setEnemyDialog(enemy, ENEMY_REACTIONS.merchantSpecial.reload, false, getDialogueCtx(activePlayer() || viewedPlayer(), enemy), true);
+        }
+        recordEnemyAction(enemy, `reloaded gun [${enemy.gunBullets}/6${gotBlue ? " BLUE" : ""}] (+${blkGain} blk)`);
+        log(`THE COLES MERCHANT reloaded from his infinite ammo apron ([${enemy.gunBullets}/6] & +${blkGain} blk)!`, { kind: "enemy", enemyType: enemy.typeId, actor: tmpl.name });
+        syncOnline();
+        render();
+        await waitMs(450);
+        if (g !== runGen) return;
+        enemy.attackingNow = false;
+        if (enemy.statuses.oiled > 0) enemy.statuses.oiled -= 1;
+        continue;
+      }
+    }
+
     for (const p of livingPlayers()) {
       for (let a = 0; a < enemy.attacksPerPlayer; a++) {
         if (g !== runGen) return;
         if (enemy.hp <= 0 || p.hp <= 0 || p.disconnected) break;
         enemy.attackingNow = true;
 
-        if (enemy.cards.length > 0 && Math.random() < 0.35) {
-          const idx = Math.floor(Math.random() * enemy.cards.length);
-          const stolen = enemy.cards.splice(idx, 1)[0];
+        const nonAmmoCards = enemy.cards.filter((c) => c.id !== "gun_ammo" && c.id !== "gun_ammo_blue");
+        if (nonAmmoCards.length > 0 && Math.random() < 0.35) {
+          const stolen = randomFrom(nonAmmoCards);
+          enemy.cards.splice(enemy.cards.indexOf(stolen), 1);
           const res = useEnemyStolenCard(enemy, stolen, p, extraEvents);
           if (res.unblocked > 0) {
             p.tookUnblockedDmgThisFight = true;
@@ -4989,6 +5289,107 @@ async function runEnemyPhase() {
           move = pickAllowedEnemyMove({ ...enemy, taserCooldown: 2 });
         }
 
+        if (move.merchantShoot) {
+          if ((enemy.gunBullets || 0) <= 0) {
+            enemy.gunBullets = 2;
+            playSfx("reload");
+            spawnFloatText("+2 AMMO!", "fp-warn", true, enemyAnchor);
+            setEnemyRawDialog(enemy, "OUTTA BULLETS?! *CLACK CLACK* +2 LOADED!!", false, true);
+            log("THE COLES MERCHANT auto-reloaded +2 bullets!", { kind: "enemy", enemyType: enemy.typeId, actor: tmpl.name });
+            syncOnline();
+            render();
+            await waitMs(380);
+            enemy.attackingNow = false;
+            continue;
+          }
+
+          const chamber = randomInt(1, 6);
+          if (chamber === enemy.gunBluePos) {
+            enemy.gunBullets -= 1;
+            enemy.gunBluePos = 0;
+            let blueDmg = 24 + (enemy.level - 1) * 5 + enemy.statuses.annoyedAtk;
+            if (enemy.doubleNextAttack) {
+              blueDmg *= 2;
+              enemy.doubleNextAttack = false;
+            }
+            playSfx("bang");
+            triggerScreenFx("fx-blue-bang", "screen-shake-hard");
+            showBanner("MERCHANT BLUE SHOT!!", "banner-blue");
+            if (ENEMY_REACTIONS.merchantSpecial) {
+              setEnemyDialog(enemy, ENEMY_REACTIONS.merchantSpecial.shootBlue, false, getDialogueCtx(p, enemy), true);
+            }
+            livingPlayers().forEach((pl) => {
+              const god = hasRelic(pl, "god_mode");
+              const blk = god ? blueDmg : Math.min(pl.block, blueDmg);
+              const unblk = god ? 0 : blueDmg - blk;
+              if (!god) {
+                pl.block -= blk;
+                pl.hp = Math.max(0, pl.hp - unblk);
+                if (unblk > 0) pl.tookUnblockedDmgThisFight = true;
+              }
+              playerTotals[pl.name].dmg += unblk;
+              playerTotals[pl.name].blocked += blk;
+              playerTotals[pl.name].touched = true;
+            });
+            spawnFloatText(`BLUE SHOT -${blueDmg} ALL!`, "fp-dmg", true, { kind: "player" });
+            recordEnemyAction(enemy, `fired BLUE BULLET (${blueDmg} ALL)`);
+            log(`THE COLES MERCHANT fired a BLUE BULLET (${blueDmg} dmg to ALL players)!`, { kind: "enemy", enemyType: enemy.typeId, actor: tmpl.name });
+          } else if (chamber <= enemy.gunBullets) {
+            enemy.gunBullets -= 1;
+            if (enemy.gunBluePos > chamber) enemy.gunBluePos -= 1;
+            let shotDmg = (move.dmg || 18) + enemy.statuses.annoyedAtk;
+            if (enemy.doubleNextAttack) {
+              shotDmg *= 2;
+              enemy.doubleNextAttack = false;
+            }
+            const god = hasRelic(p, "god_mode");
+            const blk = god ? shotDmg : Math.min(p.block, shotDmg);
+            const unblk = god ? 0 : shotDmg - blk;
+            if (!god) {
+              p.block -= blk;
+              p.hp = Math.max(0, p.hp - unblk);
+              if (unblk > 0) p.tookUnblockedDmgThisFight = true;
+            }
+            playerTotals[p.name].dmg += unblk;
+            playerTotals[p.name].blocked += blk;
+            playerTotals[p.name].touched = true;
+            playSfx("bang");
+            triggerScreenFx(god ? "fx-block" : "fx-bang", "screen-shake-hard");
+            showBanner("MERCHANT BANG!!", "banner-bang");
+            if (ENEMY_REACTIONS.merchantSpecial) {
+              setEnemyDialog(enemy, ENEMY_REACTIONS.merchantSpecial.shootHit, false, getDialogueCtx(p, enemy), true);
+            }
+            spawnFloatText(god ? "PLOT ARMOR!" : unblk > 0 ? `${p.name} -${unblk} BANG!` : `BLOCKED ${blk}`, god ? "fp-blk" : unblk > 0 ? "fp-dmg" : "fp-blk", true, { kind: "player" });
+            recordEnemyAction(enemy, `shot revolver (-${unblk}hp)`, p.name);
+            log(`THE COLES MERCHANT shot ${p.name} for ${shotDmg} dmg!`, { kind: "enemy", enemyType: enemy.typeId, actor: tmpl.name });
+          } else {
+            playSfx("click");
+            triggerScreenFx("fx-click");
+            showBanner("MERCHANT *click*", "banner-click");
+            if (ENEMY_REACTIONS.merchantSpecial) {
+              setEnemyDialog(enemy, ENEMY_REACTIONS.merchantSpecial.shootClick, false, getDialogueCtx(p, enemy), true);
+            }
+            spawnFloatText("*click* MISSED!", "fp-info", true, enemyAnchor);
+            recordEnemyAction(enemy, "gun went *click*");
+            log(`THE COLES MERCHANT pulled the trigger... *click*!`, { kind: "enemy", enemyType: enemy.typeId, actor: tmpl.name });
+          }
+          syncOnline();
+          render();
+          await waitMs(460);
+          if (g !== runGen) return;
+          enemy.attackingNow = false;
+          if (livingPlayers().length === 0) {
+            playSfx("trombone");
+            state.gameOver = { title: "cleaned up on aisle 4", subtitle: `the coles merchant got u on wave ${state.wave}` };
+            if (net.mode === "solo" && typeof clearLocalSave === "function") clearLocalSave();
+            syncOnline();
+            render();
+            syncModalsFromState();
+            return;
+          }
+          continue;
+        }
+
         if (move.cryptoGamble) {
           if (Math.random() < 0.5) {
             enemy.block += 6;
@@ -5016,7 +5417,9 @@ async function runEnemyPhase() {
           continue;
         }
 
-        const lvlBonus = enemy.level - 1 + (enemy.rank === "boss" ? 1 : 0);
+        const lvlBonus = enemy.typeId === "boss_merchant"
+          ? (enemy.level - 1) * 4
+          : enemy.level - 1 + (enemy.rank === "boss" ? 1 : 0);
         let rawDmg = move.isTaxBill
           ? move.base + lvlBonus + Math.floor(countNonGunCards(p) / 3)
           : move.dmg !== undefined && !move.stun
@@ -5270,6 +5673,9 @@ function checkBattleEnd() {
     state.fightsWon += 1;
     playSfx("win");
 
+    const wasMerchant = Boolean(state.isMerchantFight || state.enemies.some((e) => e.typeId === "boss_merchant"));
+    state.isMerchantFight = false;
+
     let variantBonusBux = 0;
     state.enemies.forEach((e) => {
       getEnemyVariants(e).forEach((vk) => {
@@ -5279,20 +5685,23 @@ function checkBattleEnd() {
     });
 
     const baseBux =
-      (state.nodeType === "boss"
+      (wasMerchant
+        ? 500
+        : state.nodeType === "boss"
         ? randomInt(75, 100)
         : state.nodeType === "elite"
         ? randomInt(45, 60)
         : randomInt(25, 35)) + variantBonusBux;
 
     const bonusNotes = [];
+    state.lastRelicsGained = [];
     state.players.forEach((p) => {
       if (p.disconnected) return;
       if (p.hp <= 0) {
         p.hp = Math.ceil(p.maxHp * 0.4);
       } else {
         const before = p.hp;
-        p.hp = Math.min(p.maxHp, before + 8 + (hasRelic(p, "bandaid_box") ? 5 : 0));
+        p.hp = Math.min(p.maxHp, before + (wasMerchant ? p.maxHp : 8 + (hasRelic(p, "bandaid_box") ? 5 : 0)));
       }
       const mult = hasRelic(p, "lucky_coin") ? 1.3 : 1;
       let earned = Math.round(baseBux * mult);
@@ -5301,6 +5710,10 @@ function checkBattleEnd() {
         bonusNotes.push(`${p.name} +25$ piggy bank`);
       }
       p.bux += earned;
+      if (wasMerchant) {
+        const bonusRel = giveRandomRelic(p, true);
+        if (bonusRel) state.lastRelicsGained.push({ playerName: p.name, relicId: bonusRel.id });
+      }
       if (p.classId === "goofball" && state.fightsWon % 3 === 0 && p.masterDeck.length > 0) {
         const up = randomFrom(p.masterDeck);
         up.level += 1;
@@ -5308,17 +5721,21 @@ function checkBattleEnd() {
       }
     });
 
-    state.lastRelicsGained = [];
     const extraMsg = bonusNotes.length > 0 ? ` • ${bonusNotes.join(", ")}` : "";
-    log(`victory! +${baseBux} le coin, +8 hp${extraMsg}`, { kind: "sys" });
+    if (wasMerchant) {
+      showBanner("MERCHANT DEFEATED!!", "banner-bang");
+      log(`UNBELIEVABLE!! YOU ACTUALLY KILLED THE COLES MERCHANT!! +${baseBux} le coin & FULL HEAL!${extraMsg}`, { kind: "sys" });
+    } else {
+      log(`victory! +${baseBux} le coin, +8 hp${extraMsg}`, { kind: "sys" });
+    }
     syncOnline();
     render();
 
     const g = runGen;
     setTimeout(() => {
       if (g !== runGen) return;
-      if (state.nodeType === "elite" || state.nodeType === "boss") {
-        startRelicQueue(0, state.nodeType === "boss");
+      if (wasMerchant || state.nodeType === "elite" || state.nodeType === "boss") {
+        startRelicQueue(0, wasMerchant || state.nodeType === "boss");
       } else {
         startRewardQueue(0);
       }
@@ -5550,7 +5967,8 @@ function renderEnemies() {
     };
     unit.onmouseenter = () => onHoverEnemyReaction(idx);
 
-    if (enVars.length > 0 || (enemy.cards && enemy.cards.length > 0)) {
+    const isMerch = enemy.typeId === "boss_merchant";
+    if (enVars.length > 0 || (enemy.cards && enemy.cards.length > 0) || isMerch) {
       const varStrip = document.createElement("div");
       varStrip.className = "enemy-var-strip";
       enVars.forEach((vk) => {
@@ -5565,7 +5983,16 @@ function renderEnemies() {
         vb.appendChild(vTip);
         varStrip.appendChild(vb);
       });
-      if (enemy.cards && enemy.cards.length > 0 && enemy.hp > 0) {
+      if (isMerch && enemy.hp > 0) {
+        const gTag = document.createElement("div");
+        gTag.className = "enemy-pocket-tag";
+        gTag.textContent = `🔫 ${enemy.gunBullets || 0}/6 • ∞ AMMO`;
+        const gTip = document.createElement("span");
+        gTip.className = "status-tip";
+        gTip.textContent = "Merchant carries a loaded revolver & infinite ammo cards (Snatch can steal ammo, NOT his gun!).";
+        gTag.appendChild(gTip);
+        varStrip.appendChild(gTag);
+      } else if (enemy.cards && enemy.cards.length > 0 && enemy.hp > 0) {
         const pk = document.createElement("div");
         pk.className = "enemy-pocket-tag";
         pk.textContent = `🃏 x${enemy.cards.length}`;
@@ -5588,7 +6015,7 @@ function renderEnemies() {
       lv.textContent = `ELITE ${enemy.level || 1}`;
     } else if (enemy.rank === "boss") {
       lv.classList.add("boss");
-      lv.textContent = `👑 ${tmpl.name || "BOSS"}`;
+      lv.textContent = isMerch ? `🛒 LV ${enemy.level || 1}` : `👑 ${tmpl.name || "BOSS"}`;
     } else {
       lv.textContent = `LV ${enemy.level || 1}`;
     }
@@ -5602,8 +6029,8 @@ function renderEnemies() {
 
     const hpBar = document.createElement("div");
     hpBar.className = "enemy-hp-bar";
-    const pct = Math.max(0, (enemy.hp / enemy.maxHp) * 100);
-    hpBar.innerHTML = `<div class="enemy-hp-fill" style="width:${pct}%"></div><span class="enemy-hp-text">${enemy.hp} / ${enemy.maxHp}</span>`;
+    const pct = Math.max(0, (enemy.hp / Math.max(1, enemy.maxHp)) * 100);
+    hpBar.innerHTML = `<div class="enemy-hp-fill" style="width:${pct}%"></div><span class="enemy-hp-text">${fmtBigNum(enemy.hp)} / ${fmtBigNum(enemy.maxHp)}</span>`;
     topBars.appendChild(hpBar);
 
     if (enemy.block > 0) {
