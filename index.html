@@ -18,13 +18,14 @@
         </div>
       </div>
       <div id="title-actions" class="title-actions"></div>
-      <div id="title-footer" class="title-footer">right-click anywhere to ping • Tab target • Space end turn • M map</div>
+      <div id="title-footer" class="title-footer">right-click anywhere to ping • Shift+Click support for options • Tab target • Space end turn • M map</div>
     </div>
   </div>
 
   <div id="wave-corner" class="wave-corner">
     <span class="wc-wave">WAVE <strong id="wave-num">1</strong></span>
     <span id="wave-act-tag" class="wc-act">ACT 1</span>
+    <span id="wave-threat-tag" class="wc-threat hidden">THREAT +0</span>
   </div>
   <div id="player-boss-hp" class="player-boss-hp hidden">
     <div id="pbh-title" class="pbh-title">ERROR DEV • WALKING BOSS</div>
@@ -63,6 +64,8 @@
 
     <section class="table-lower">
       <div id="remote-hover-bar" class="remote-hover-bar hidden"></div>
+      <div id="merchant-choice-bar" class="merchant-choice-bar hidden"></div>
+      <div id="merchant-escape-bar" class="merchant-escape-bar hidden"></div>
       <div id="party-bar" class="party-bar hidden"></div>
       <div id="hand-scroll" class="hand-scroll">
         <section id="hand" class="hand"></section>
@@ -110,6 +113,11 @@
               <img src="webp/coin.webp" class="coin-icon" alt="$" />
               <span id="player-bux" class="hud-val">25</span>
             </div>
+
+            <div id="hand-size-box" class="hud-box hand-size-box" title="hand size / max hand size (grows each Act)">
+              <span class="hud-label">HAND</span>
+              <span id="hand-size-text" class="hud-val">0/10</span>
+            </div>
           </div>
 
           <div class="hud-group hud-piles">
@@ -130,6 +138,7 @@
           </div>
 
           <div class="hud-group hud-controls">
+            <button id="taunt-btn" class="hud-btn taunt-btn" title="say a line / taunt / stir beef (T)">💬</button>
             <button id="map-btn" class="hud-btn map-btn" title="open stage map (M)">MAP</button>
             <button id="reconnect-btn" class="hud-btn reconnect-btn hidden" title="reconnect to previous room">RECONNECT</button>
             <button id="online-btn" class="hud-btn online-btn" title="online multiplayer">ONLINE</button>
@@ -143,6 +152,7 @@
           <div class="hud-menu-wrap">
             <button id="hud-menu-btn" class="hud-btn hud-menu-btn" title="menu (Goofdex & Settings)">☰</button>
             <div id="hud-menu-pop" class="hud-menu-pop hidden">
+              <button id="stats-btn" class="hud-menu-item">MY STATS (C)</button>
               <button id="dex-btn" class="hud-menu-item">GOOFDEX</button>
               <button id="settings-btn" class="hud-menu-item">SETTINGS &amp; SAVES</button>
               <button id="menu-title-btn" class="hud-menu-item">TITLE MENU</button>
@@ -174,14 +184,19 @@
 
   <div id="dev-overlay" class="dev-overlay hidden">
     <div id="dev-shell" class="dev-shell"></div>
-  </div>  
+  </div>
 
   <div id="floating-card-tip" class="floating-card-tip hidden"></div>
   <div id="ping-layer" class="ping-layer"></div>
 
   <script src="sounds.js"></script>
   <script src="data.js"></script>
-  <script src="dialogue.js"></script>
+  <script src="dialogue/core.js"></script>
+  <script src="dialogue/cards.js"></script>
+  <script src="dialogue/enemies.js"></script>
+  <script src="dialogue/beef.js"></script>
+  <script src="dialogue/bosses.js"></script>
+  <script src="dialogue/meta.js"></script>
   <script src="account.js"></script>
   <script src="net.js"></script>
   <script src="nodes.js"></script>

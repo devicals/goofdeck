@@ -1,17 +1,204 @@
 let uidCounter = 1;
 
-function makeCard(id, level = 1) {
-  return { uid: uidCounter++, id, level };
+function escapeHtml(val) {
+  return String(val === undefined || val === null ? "" : val)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getMaxHandSize(p) {
+  const wave = typeof state !== "undefined" && state.wave ? state.wave : 1;
+  const actBonus = Math.floor((Math.max(1, wave) - 1) / 7);
+  const relicBonus = countRelic(p, "extra_pocket") + 2 * countRelic(p, "spare_magazine") + 3 * countRelic(p, "mega_pockets") + 5 * countRelic(p, "bottomless_deck");
+  const devBonus = p && typeof p.bonusMaxHandSize === "number" ? p.bonusMaxHandSize : 0;
+  return Math.max(1, 10 + actBonus + relicBonus + devBonus);
+}
+
+const CODEX_STORAGE_KEY = "goofdeck_codex";
+function getCodexData() {
+  const empty = { cards: [], enemies: [], relics: [], events: [] };
+  try {
+    const raw = localStorage.getItem(CODEX_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    return {
+      cards: Array.isArray(parsed.cards) ? parsed.cards : [],
+      enemies: Array.isArray(parsed.enemies) ? parsed.enemies : [],
+      relics: Array.isArray(parsed.relics) ? parsed.relics : [],
+      events: Array.isArray(parsed.events) ? parsed.events : []
+    };
+  } catch (e) {
+    return empty;
+  }
+}
+
+function codexMark(bucket, id) {
+  if (!bucket || !id) return;
+  try {
+    const data = getCodexData();
+    if (!Array.isArray(data[bucket])) return;
+    if (!data[bucket].includes(id)) {
+      data[bucket].push(id);
+      localStorage.setItem(CODEX_STORAGE_KEY, JSON.stringify(data));
+    }
+  } catch (e) {}
+}
+
+function makeCard(id, level = 1, extra = null) {
+  const c = { uid: uidCounter++, id, level };
+  if (extra && typeof extra === "object") Object.assign(c, extra);
+  return c;
+}
+
+function createGun(opts = {}) {
+  const hasMag = Boolean(opts.hasMag);
+  return {
+    id: uidCounter++,
+    hasMag,
+    grip: Boolean(opts.grip),
+    maxBullets: hasMag ? (opts.maxBullets || 12) : 6,
+    maxBlue: hasMag ? (opts.maxBlue || 2) : (opts.maxBlue || 1),
+    bullets: opts.bullets !== undefined ? opts.bullets : 1,
+    bluePositions: Array.isArray(opts.bluePositions) ? [...opts.bluePositions].sort((a, b) => a - b) : [],
+    magNormal: opts.magNormal || 0,
+    magBlue: opts.magBlue || 0,
+    bulletDmgTier: opts.bulletDmgTier || 0,
+    firedThisTurn: false,
+    usedSpeedloader: false
+  };
+}
+
+function ensurePlayerGuns(p) {
+  if (!p) return [];
+  if (!Array.isArray(p.guns)) {
+    p.guns = p.hasGun
+      ? [
+          createGun({
+            bullets: Math.max(0, Math.min(6, p.gunBullets || 0)),
+            bluePositions: p.gunBluePos > 0 ? [p.gunBluePos] : []
+          })
+        ]
+      : [];
+  }
+  p.guns.forEach((g) => {
+    if (!g.id) g.id = uidCounter++;
+    g.bulletDmgTier = Math.max(0, Math.min(99, Math.round(g.bulletDmgTier || 0)));
+    if (!Array.isArray(g.bluePositions)) g.bluePositions = [];
+    g.bluePositions = g.bluePositions
+      .filter((n) => n >= 1 && n <= Math.min(6, g.bullets || 0))
+      .sort((a, b) => a - b);
+    if (g.hasMag) {
+      g.maxBullets = Math.max(1, Math.min(99, g.maxBullets || 12));
+      g.maxBlue = Math.max(1, Math.min(99, g.maxBlue || 2));
+      g.magNormal = Math.max(0, Math.min(99, g.magNormal || 0));
+      g.magBlue = Math.max(0, Math.min(99, g.magBlue || 0));
+    } else {
+      g.maxBullets = 6;
+      g.maxBlue = Math.max(1, Math.min(2, g.maxBlue || 1));
+      g.bullets = Math.max(0, Math.min(6, g.bullets || 0));
+    }
+  });
+  syncLegacyGunFields(p);
+  return p.guns;
+}
+
+function syncLegacyGunFields(p) {
+  if (!p) return;
+  const guns = Array.isArray(p.guns) ? p.guns : [];
+  p.hasGun = guns.length > 0;
+  if (guns.length === 0) {
+    p.gunBullets = 0;
+    p.gunBluePos = 0;
+    return;
+  }
+  const g0 = guns[0];
+  if (g0.hasMag) {
+    p.gunBullets = g0.magNormal + g0.magBlue;
+    p.gunBluePos = g0.magBlue > 0 ? 1 : 0;
+  } else {
+    p.gunBullets = g0.bullets || 0;
+    p.gunBluePos = g0.bluePositions && g0.bluePositions.length > 0 ? g0.bluePositions[0] : 0;
+  }
+}
+
+function getGunForCard(p, cardObj) {
+  if (!p) return null;
+  const guns = ensurePlayerGuns(p);
+  if (guns.length === 0) return null;
+  if (cardObj && cardObj.gunId !== undefined) {
+    const found = guns.find((g) => g.id === cardObj.gunId);
+    if (found) return found;
+  }
+  return guns[0];
+}
+
+function getGunImagePath(p, gun) {
+  if (!gun) return "webp/gun_0.webp";
+  if (gun.hasMag) return gun.grip ? "webp/gun_nonchamber_grip.webp" : "webp/gun_nonchamber.webp";
+  if (gun.grip) return "webp/gun_grip.webp";
+  const b = Math.max(0, Math.min(6, gun.bullets || 0));
+  if (b === 0) return "webp/gun_0.webp";
+  const blues = [...new Set((gun.bluePositions || []).filter((n) => n >= 1 && n <= b))].sort((a, b2) => a - b2).slice(0, 2);
+  if (blues.length === 0) return `webp/gun_${b}.webp`;
+  if (blues.length === 1) return `webp/gun_${b}b${blues[0]}.webp`;
+  return `webp/gun_${b}b${blues[0]}${blues[1]}.webp`;
+}
+
+function getGunBulletDamage(p, gun) {
+  const tier = gun ? Math.max(0, gun.bulletDmgTier || 0) : 0;
+  const base = 9999 * Math.pow(5, Math.min(18, tier));
+  const mult = (p && hasRelic(p, "molten_trigger") ? 3 : 1) * (isLiteralGodPlayer(p) ? 10 : 1);
+  return Math.round(base * mult);
+}
+
+function getMagImagePath(gun) {
+  if (!gun) return "webp/gun_mag_0b0.webp";
+  const norm = Math.max(0, Math.min(99, Math.round(gun.magNormal || 0)));
+  const blue = Math.max(0, Math.min(99, Math.round(gun.magBlue || 0)));
+  return `webp/gun_mag_${norm}b${blue}.webp`;
+}
+
+function getCardSlotCost(p, cardObj) {
+  if (!cardObj) return 1;
+  if (cardObj.id === "gun_mag") return 0;
+  if (cardObj.id === "gun") {
+    if (p && (hasRelic(p, "dual_wield_god") || hasRelic(p, "forge_heart"))) return 0;
+    const g = getGunForCard(p, cardObj);
+    return g && g.grip ? 1 : 2;
+  }
+  return 1;
+}
+
+function getHandSlotsUsed(p) {
+  if (!p || !Array.isArray(p.hand)) return 0;
+  return p.hand.reduce((sum, c) => sum + getCardSlotCost(p, c), 0);
+}
+
+function countRelic(player, relicId) {
+  if (!player || !Array.isArray(player.relics)) return 0;
+  let total = 0;
+  for (let i = 0; i < player.relics.length; i++) {
+    if (player.relics[i] === relicId) total += 1;
+  }
+  return total;
 }
 
 function hasRelic(player, relicId) {
-  return Boolean(player && player.relics && player.relics.includes(relicId));
+  return countRelic(player, relicId) > 0;
+}
+
+function isLiteralGodPlayer(player) {
+  return Boolean(player && typeof getPlayerRepTitle === "function" && getPlayerRepTitle(player) === "god.");
 }
 
 function previewAtk(player, baseDmg, target, isModal, ignoreEmbarrassed = false) {
   if (isModal || !player) return { val: baseDmg, base: baseDmg };
   let val = baseDmg + (player.statuses ? player.statuses.annoyedAtk : 0);
-  if (hasRelic(player, "brass_knuckles")) val += 2;
+  val += 2 * countRelic(player, "brass_knuckles");
+  val += 6 * countRelic(player, "coles_manager_key");
   if (player.fightPowers && player.fightPowers.pyramidScheme > 0) {
     val += player.fightPowers.pyramidScheme;
   }
@@ -21,7 +208,10 @@ function previewAtk(player, baseDmg, target, isModal, ignoreEmbarrassed = false)
   }
   val = Math.max(0, val);
   if (target && target.hp > 0 && target.statuses && target.statuses.oiled > 0 && val > 0) {
-    val += hasRelic(player, "greasy_pan") ? 4 : 2;
+    val += 2 + 2 * countRelic(player, "greasy_pan");
+  }
+  if (isLiteralGodPlayer(player) && val > 0) {
+    val = Math.round(val * 1000);
   }
   return { val, base: baseDmg };
 }
@@ -32,14 +222,19 @@ function previewBlk(player, baseBlk, isModal, ignoreEmbarrassed = false) {
   if (!ignoreEmbarrassed && player.statuses && player.statuses.embarrassed > 0) {
     val -= 1;
   }
-  return { val: Math.max(0, val), base: baseBlk };
+  val = Math.max(0, val);
+  if (isLiteralGodPlayer(player) && val > 0) {
+    val = Math.round(val * 100);
+  }
+  return { val, base: baseBlk };
 }
 
 function fmtStat(stat, html) {
-  if (!html) return String(stat.val);
-  if (stat.val > stat.base) return `<span class="stat-up">${stat.val}</span>`;
-  if (stat.val < stat.base) return `<span class="stat-down">${stat.val}</span>`;
-  return String(stat.val);
+  const valStr = typeof fmtBigNum === "function" ? fmtBigNum(stat.val) : String(stat.val);
+  if (!html) return valStr;
+  if (stat.val > stat.base) return `<span class="stat-up">${valStr}</span>`;
+  if (stat.val < stat.base) return `<span class="stat-down">${valStr}</span>`;
+  return valStr;
 }
 
 function getAoePreviewTarget(ctx) {
@@ -75,17 +270,48 @@ const ACT_THEMES = [
   },
   {
     act: 4,
-    name: "ENDLESS FEVER DREAM",
-    subtitle: "how are u still alive",
-    bgImage: "webp/bg_stage3.webp",
+    name: "HELL",
+    subtitle: "downstairs from the ATO",
+    bgImage: "webp/bg_stage4.webp",
     themeClass: "theme-act4"
+  },
+  {
+    act: 5,
+    name: "HEAVEN",
+    subtitle: "pearly gates HOA",
+    bgImage: "webp/bg_stage5.webp",
+    themeClass: "theme-act5"
   }
+];
+
+const LOOP2_THEMES = [
+  { name: "PURGATORY CARPARK", subtitle: "loop 2 • 2am forever", bgImage: "webp/bg_stage1.webp", themeClass: "theme-act6", mapTheme: 6 },
+  { name: "LIMBO FOOD COURT", subtitle: "loop 2 • closed since 1999", bgImage: "webp/bg_stage2.webp", themeClass: "theme-act6", mapTheme: 6 },
+  { name: "ETERNAL AUDIT DEPT", subtitle: "loop 2 • infinite GST", bgImage: "webp/bg_stage3.webp", themeClass: "theme-act6", mapTheme: 6 },
+  { name: "DEEPEST HELL", subtitle: "loop 2 • 666 degrees", bgImage: "webp/bg_stage4.webp", themeClass: "theme-act4", mapTheme: 4 },
+  { name: "HIGHEST HEAVEN", subtitle: "loop 2 • VIP clouds", bgImage: "webp/bg_stage5.webp", themeClass: "theme-act5", mapTheme: 5 }
+];
+
+const COSMIC_THEMES = [
+  { name: "VOID CARPARK", subtitle: "cosmic coles • gunsmith unlocked", bgImage: "webp/bg_stage5.webp", themeClass: "theme-act6", mapTheme: 6 },
+  { name: "ASTRAL FOOD COURT", subtitle: "interdimensional lunch rush", bgImage: "webp/bg_stage5.webp", themeClass: "theme-act6", mapTheme: 6 },
+  { name: "COSMIC ATO", subtitle: "auditing the entire universe", bgImage: "webp/bg_stage5.webp", themeClass: "theme-act6", mapTheme: 6 },
+  { name: "SUPER HELL", subtitle: "6,666 degrees of pain", bgImage: "webp/bg_stage4.webp", themeClass: "theme-act4", mapTheme: 4 },
+  { name: "OMEGA HEAVEN", subtitle: "god's overtime shift", bgImage: "webp/bg_stage5.webp", themeClass: "theme-act5", mapTheme: 5 }
 ];
 
 function getActInfo(waveNum) {
   const actNum = Math.floor((Math.max(1, waveNum) - 1) / 7) + 1;
-  const idx = Math.min(ACT_THEMES.length - 1, actNum - 1);
-  return { ...ACT_THEMES[idx], act: actNum };
+  const idx = (actNum - 1) % ACT_THEMES.length;
+  const loop = Math.floor((actNum - 1) / ACT_THEMES.length) + 1;
+  if (loop === 1) {
+    return { ...ACT_THEMES[idx], act: actNum, stageSlot: idx + 1, loop, mapTheme: idx + 1 };
+  }
+  if (loop === 2) {
+    return { ...LOOP2_THEMES[idx], act: actNum, stageSlot: idx + 1, loop };
+  }
+  const ct = COSMIC_THEMES[idx];
+  return { ...ct, subtitle: `loop ${loop} • ${ct.subtitle}`, act: actNum, stageSlot: idx + 1, loop };
 }
 
 const CLASS_LIBRARY = {
@@ -262,7 +488,58 @@ const ENEMY_VARIANTS = {
     poisonOnHit: true,
     cssClass: "var-toxic",
     desc: "TOXIC: unblocked attacks inflict 1 poison on you!"
+  },
+  cursed: {
+    id: "cursed",
+    label: "CURSED",
+    hpMult: 1.05,
+    startBlock: 0,
+    startAnnoyed: 0,
+    startOiled: 1,
+    startPoison: 2,
+    bonusBux: 15,
+    attacksBonus: 0,
+    curseOnHit: true,
+    cssClass: "var-cursed",
+    desc: "CURSED: starts poisoned 2 & oiled 1, drops +15$ & shoves a parking ticket on unblocked hit!"
+  },
+  armored: {
+    id: "armored",
+    label: "ARMORED",
+    hpMult: 1.2,
+    startBlock: 14,
+    startAnnoyed: 0,
+    startOiled: 0,
+    blockPerTurn: 4,
+    bonusBux: 14,
+    attacksBonus: 0,
+    cssClass: "var-armored",
+    desc: "ARMORED: +20% HP, starts with +14 block & gains +4 block every turn!"
+  },
+  speedy: {
+    id: "speedy",
+    label: "SPEEDY",
+    hpMult: 0.85,
+    startBlock: 0,
+    startAnnoyed: 0,
+    startOiled: 0,
+    startEvade: 1,
+    bonusBux: 12,
+    attacksBonus: 1,
+    cssClass: "var-speedy",
+    desc: "SPEEDY: +1 extra attack per turn & starts with 1 evade!"
   }
+};
+
+const STAGE_ANOMALIES = {
+  none: { id: "none", label: "", desc: "" },
+  inflation: { id: "inflation", label: "INFLATION", desc: "+35% enemy coin drops, +20% shop prices." },
+  grease_week: { id: "grease_week", label: "GREASE WEEK", desc: "All enemies start every fight with 1 oiled." },
+  tax_season: { id: "tax_season", label: "TAX SEASON", desc: "Enemies hit +1 dmg; draw +1 extra card on Turn 1." },
+  happy_hour: { id: "happy_hour", label: "HAPPY HOUR", desc: "All players start fights with 1 annoyed (+1 atk scaling)." },
+  clearance_rush: { id: "clearance_rush", label: "CLEARANCE RUSH", desc: "Enemies start with +3 block; +8% rare odds." },
+  brimstone_rain: { id: "brimstone_rain", label: "BRIMMSTONE RAIN", desc: "All enemies start with 1 oiled; all player attacks deal +2 dmg!" },
+  divine_audit: { id: "divine_audit", label: "DIVINE AUDIT", desc: "Players start Turn 1 with +6 block & +1 draw; enemies start with +1 evade." }
 };
 
 const RELIC_LIBRARY = {
@@ -396,24 +673,45 @@ const CARD_LIBRARY = {
     rarity: "special",
     retain: true,
     fallbackEmoji: "🔫",
-    getImage: (player) => {
-      if (player.gunBluePos > 0 && player.gunBullets > 0) {
-        return `webp/gun_${player.gunBullets}b${player.gunBluePos}.webp`;
-      }
-      return `webp/gun_${player.gunBullets}.webp`;
-    },
-    getDesc: (lvl, p) => {
+    getImage: (player, cardObj = null) => getGunImagePath(player, getGunForCard(player, cardObj)),
+    getDesc: (lvl, p, ctx = {}) => {
       if (!p) {
-        return "pull trigger for a chance to one-shot. stays in hand unless thrown.";
+        return "pull trigger for a chance to one-shot. takes 2 hand slots (1 w/ grip). stays in hand unless thrown.";
       }
-      const bullets = p.gunBullets || 0;
+      const g = getGunForCard(p, ctx.cardObj);
+      if (!g) return "pull trigger for a chance to one-shot.";
+      const slotTxt = hasRelic(p, "dual_wield_god") ? "0 slots" : g.grip ? "1 slot (grip)" : "2 slots";
+      const shotDmg = getGunBulletDamage(p, g);
+      const dmgTxt = shotDmg > 9999 ? ` • ${fmtBigNum(shotDmg)} dmg/shot` : "";
+      if (g.hasMag) {
+        const tot = (g.magNormal || 0) + (g.magBlue || 0);
+        if (tot <= 0) return `[MAG 0/${g.maxBullets} • ${slotTxt}] EMPTY! click drops nrg to 1 & embarrasses u.`;
+        return `[MAG ${g.magNormal}N/${g.magBlue}B • cap ${g.maxBullets}/${g.maxBlue}B • ${slotTxt}${dmgTxt}] normal hits 1, BLUE hits ALL! drains nrg on hit.`;
+      }
+      const bullets = g.bullets || 0;
+      const blues = g.bluePositions || [];
       if (bullets <= 0) {
-        return "[0/6 EMPTY] click drops nrg to 1 & embarrasses u. throwable for 3 dmg.";
+        return `[0/6 EMPTY • ${slotTxt}] click drops nrg to 1 & embarrasses u. throwable for 3 dmg.`;
       }
-      if (p.gunBluePos > 0) {
-        return `[${bullets}/6, BLUE #${p.gunBluePos}] normal one-shots 1, BLUE one-shots ALL! drains nrg on hit.`;
+      if (blues.length > 0) {
+        return `[${bullets}/6, BLUE #${blues.join("/#")} (max ${g.maxBlue}B) • ${slotTxt}${dmgTxt}] normal hits 1, BLUE hits ALL! drains nrg on hit.`;
       }
-      return `[${bullets}/6 loaded] ${bullets}/6 chance to one-shot 1 enemy (drains nrg on hit).`;
+      return `[${bullets}/6 loaded (max ${g.maxBlue}B) • ${slotTxt}${dmgTxt}] ${bullets}/6 chance to hit 1 enemy (drains nrg on hit).`;
+    }
+  },
+
+  gun_mag: {
+    id: "gun_mag",
+    name: "gun magazine",
+    cost: 0,
+    rarity: "special",
+    retain: true,
+    fallbackEmoji: "🧲",
+    getImage: (player, cardObj = null) => getMagImagePath(getGunForCard(player, cardObj)),
+    getDesc: (lvl, p, ctx = {}) => {
+      const g = getGunForCard(p, ctx.cardObj);
+      if (!g) return "paired magazine for your upgraded gun (0 extra hand slots).";
+      return `[${g.magNormal} normal / ${g.magBlue} blue • cap ${g.maxBullets}N/${g.maxBlue}B] stays with its gun (0 hand slots). use ammo cards to load!`;
     }
   },
 
@@ -1205,6 +1503,108 @@ const CARD_LIBRARY = {
       const crash = previewAtk(p, 12 * lvl, ctx.target, ctx.isModal);
       return `RARE: ADMM barrage strips ALL block, deals ${fmtStat(aoe, ctx.html)} dmg & stuns ALL, then THROWS THE ENTIRE JET at target for +${fmtStat(crash, ctx.html)} dmg! vanishes.`;
     }
+  },
+
+  pitchfork: {
+    id: "pitchfork",
+    name: "pitchfork",
+    cost: 1,
+    rarity: "common",
+    damage: 7,
+    image: "webp/pitchfork.webp",
+    fallbackEmoji: "🔱",
+    getDesc: (lvl, p, ctx = {}) => {
+      const isOiled = !ctx.isModal && ctx.target && ctx.target.statuses && ctx.target.statuses.oiled > 0;
+      const s = previewAtk(p, (7 + (isOiled ? 5 : 0)) * lvl, ctx.target, ctx.isModal);
+      return `deal ${fmtStat(s, ctx.html)} dmg. if enemy is oiled, +${5 * lvl} dmg & apply ${2 * lvl} poison.`;
+    }
+  },
+
+  brimmstone: {
+    id: "brimmstone",
+    name: "brimmstone",
+    cost: 2,
+    rarity: "uncommon",
+    aoe: true,
+    damage: 10,
+    image: "webp/brimmstone.webp",
+    fallbackEmoji: "🌋",
+    getDesc: (lvl, p, ctx = {}) => {
+      const s = previewAtk(p, 10 * lvl, getAoePreviewTarget(ctx), ctx.isModal);
+      return `deal ${fmtStat(s, ctx.html)} dmg & apply ${2 * lvl} oiled to ALL enemies.`;
+    }
+  },
+
+  hellfire_pepper: {
+    id: "hellfire_pepper",
+    name: "hellfire pepper",
+    cost: 1,
+    rarity: "uncommon",
+    damage: 6,
+    image: "webp/hellfire_pepper.webp",
+    fallbackEmoji: "🌶️",
+    getDesc: (lvl, p, ctx = {}) => {
+      const isOiled = !ctx.isModal && ctx.target && ctx.target.statuses && ctx.target.statuses.oiled > 0;
+      const s = previewAtk(p, (6 + (isOiled ? 14 : 0)) * lvl, ctx.target, ctx.isModal);
+      return `deal ${fmtStat(s, ctx.html)} dmg & gain ${2 * lvl} annoyed. if oiled, IGNITE (+${14 * lvl} dmg & clear oil)!`;
+    }
+  },
+
+  deal_with_devil: {
+    id: "deal_with_devil",
+    name: "deal with the devil",
+    cost: 0,
+    rarity: "rare",
+    vanish: true,
+    image: "webp/deal_with_devil.webp",
+    fallbackEmoji: "📜",
+    getDesc: (lvl) => `RARE: take 6 dmg, gain +${2 * lvl} nrg, draw ${2 * lvl} cards & gain +${25 * lvl} le coin. vanishes.`
+  },
+
+  holy_water: {
+    id: "holy_water",
+    name: "holy water",
+    cost: 1,
+    rarity: "common",
+    heal: 8,
+    block: 5,
+    image: "webp/holy_water.webp",
+    fallbackEmoji: "💧",
+    getDesc: (lvl, p, ctx = {}) => {
+      const b = previewBlk(p, 5 * lvl, ctx.isModal, true);
+      return `heal ${8 * lvl} hp, cure poison & embarrassed, and gain ${fmtStat(b, ctx.html)} block.`;
+    }
+  },
+
+  smite: {
+    id: "smite",
+    name: "divine smite",
+    cost: 2,
+    rarity: "rare",
+    damage: 16,
+    image: "webp/smite.webp",
+    fallbackEmoji: "⚡",
+    getDesc: (lvl, p, ctx = {}) => {
+      const d = previewAtk(p, 16 * lvl, ctx.target, ctx.isModal);
+      return `RARE: strip ALL enemy block, deal ${fmtStat(d, ctx.html)} dmg (ignores evade!) & stun ${lvl} turn.`;
+    }
+  },
+
+  rapture: {
+    id: "rapture",
+    name: "the rapture",
+    cost: 3,
+    rarity: "rare",
+    aoe: true,
+    vanish: true,
+    damage: 24,
+    heal: 10,
+    image: "webp/rapture.webp",
+    fallbackEmoji: "🌟",
+    getDesc: (lvl, p, ctx = {}) => {
+      const d = previewAtk(p, 24 * lvl, getAoePreviewTarget(ctx), ctx.isModal);
+      return `RARE: deal ${fmtStat(d, ctx.html)} dmg to ALL enemies & heal ALL players +${10 * lvl} hp! vanishes.`;
+    }
   }
 };
 
@@ -1228,7 +1628,9 @@ const DROP_BY_RARITY = {
     "fake_employee_id",
     "wallet",
     "vodka",
-    "smoke_grenade"
+    "smoke_grenade",
+    "pitchfork",
+    "holy_water"
   ],
   uncommon: [
     "brick",
@@ -1258,7 +1660,9 @@ const DROP_BY_RARITY = {
     "bunnings_snag",
     "bribe",
     "clown_makeup",
-    "snatch"
+    "snatch",
+    "brimmstone",
+    "hellfire_pepper"
   ],
   rare: [
     "adrenaline",
@@ -1273,11 +1677,14 @@ const DROP_BY_RARITY = {
     "curse_of_ra",
     "pyramid_scheme",
     "shopping_cart",
-    "fighter_jet"
+    "fighter_jet",
+    "deal_with_devil",
+    "smite",
+    "rapture"
   ]
 };
 
-const LATE_GAME_RARES = new Set(["fighter_jet", "owner_10s", "rocket_launcher", "curse_of_ra"]);
+const LATE_GAME_RARES = new Set(["fighter_jet", "owner_10s", "rocket_launcher", "curse_of_ra", "rapture"]);
 
 ["common", "uncommon", "rare"].forEach((rar) => {
   DROP_BY_RARITY[rar].forEach((id) => {
@@ -1559,7 +1966,8 @@ const ENEMY_TYPES = {
     moves: [
       { id: "megahonk", label: "SUPREME HONK", min: 5, max: 7, embarrass: true, sfx: "honk", line: "UNLEASHED THE SUPREME HONK!!" },
       { id: "heist", label: "grand bread heist", min: 6, max: 8, stealCardChance: 0.5, line: "mugged you for a card!!" },
-      { id: "wings", label: "wing hurricane", min: 7, max: 9, selfBlock: 5, line: "flapped like a helicopter (+5 blk)" }
+      { id: "wings", label: "wing hurricane", min: 7, max: 9, selfBlock: 5, line: "flapped like a helicopter (+5 blk)" },
+      { id: "summon_flock", label: "CALL THE FLOCK", min: 0, max: 0, summonType: "goose", line: "HONKED FOR BACKUP!!" }
     ]
   },
 
@@ -1581,7 +1989,8 @@ const ENEMY_TYPES = {
     moves: [
       { id: "policy", label: "store policy", min: 7, max: 9, selfBlock: 7, line: "cited store policy (+7 blk)" },
       { id: "writeup", label: "formal write-up", min: 6, max: 8, embarrass: true, addCurse: "spam_call", line: "filed a complaint (+spam call!)" },
-      { id: "security", label: "call security", min: 8, max: 11, selfAnnoy: 2, line: "called mall security (+annoyed)" }
+      { id: "security", label: "call security", min: 8, max: 11, selfAnnoy: 2, line: "called mall security (+annoyed)" },
+      { id: "summon_cop", label: "PAGE SECURITY", min: 0, max: 0, summonType: "mallcop", line: "PAGED A MALL COP TO AISLE 4!!" }
     ]
   },
 
@@ -1603,7 +2012,8 @@ const ENEMY_TYPES = {
     moves: [
       { id: "mega_audit", label: "MEGA AUDIT (+1/3 cards)", base: 4, isTaxBill: true, line: "served a MEGA AUDIT BILL!!" },
       { id: "fine", label: "parking fine (+curse)", min: 7, max: 9, addCurse: "parking_ticket", stealBux: 8, line: "slapped a parking ticket on u!" },
-      { id: "garnish", label: "wage garnish", min: 9, max: 12, selfBlock: 6, line: "garnished your wages (+6 blk)" }
+      { id: "garnish", label: "wage garnish", min: 9, max: 12, selfBlock: 6, line: "garnished your wages (+6 blk)" },
+      { id: "summon_intern", label: "DEPLOY INTERN", min: 0, max: 0, summonType: "taxauditor", line: "DEPLOYED A JUNIOR TAX AUDITOR!!" }
     ]
   },
 
@@ -1628,6 +2038,207 @@ const ENEMY_TYPES = {
       { id: "merchant_reload", label: "INFINITE AMMO RELOAD", min: 0, max: 0, merchantReload: true, line: "loaded fresh ammo from his infinite apron!!" },
       { id: "merchant_pricecheck", label: "PRICE CHECK (-10$)", min: 10, max: 13, stealBux: 10, selfBlock: 12, line: "scanned your forehead (-10$ & +12 blk)" },
       { id: "merchant_checkout", label: "REGISTER SLAM (+ticket)", min: 13, max: 16, addCurse: "parking_ticket", line: "slammed the cash register on u (+receipt!)" }
+    ]
+  },
+
+  boss_gunsmith: {
+    id: "boss_gunsmith",
+    name: "THE GUNSMITH",
+    emoji: "🔨🔫",
+    tier: 6,
+    bossOnly: true,
+    isGunsmith: true,
+    maxHp: 250000000,
+    startBlock: 120,
+    attacksPerPlayer: 2,
+    leaveChance: 0,
+    trait: "FORGE SUPERBOSS: 250,000,000+ HP (scales steeply!), 2x attacks/turn, MAG-FED GUN (12N/2B loaded, 30N/3B cap) & Anvil Slam stun!",
+    image: "webp/gunsmith.webp",
+    fallbackImage: "webp/merchant.webp",
+    introLines: ["U DARE SWING AT THE MAN WHO BUILT YOUR GUN?!", "250 MILLION HP, MAG-FED, AND 2X ATTACKS!!", "TEST MY STEEL!!"],
+    hurtLines: ["BARELY DENTED MY ANVIL!!", "GOOD STEEL, KEEP SWINGING!!", "STILL GOT PLENTY OF HP LEFT!!"],
+    moves: [
+      { id: "gs_mag_burst", label: "MAG DUMP (3 SHOTS)", min: 20, max: 26, gsMagBurst: true, line: "mag-dumped 3 rounds!!" },
+      { id: "gs_blue_rain", label: "BLUE FORGE BARRAGE", min: 30, max: 40, gsBlueRain: true, line: "unleashed a blue-hot barrage!!" },
+      { id: "gs_forge_reload", label: "FORGE RELOAD (+6N/+1B)", min: 0, max: 0, gsForgeReload: true, line: "reloaded fresh forged ammo & raised anvil guard!!" },
+      { id: "gs_anvil_slam", label: "ANVIL SLAM (STUN + ½BLK)", min: 28, max: 38, stun: 1, gsAnvilSlam: true, line: "slammed an anvil onto u (½ block shredded + STUN)!!" },
+      { id: "gs_smelt_tax", label: "FORGE TOLL (-25$ + OIL)", min: 20, max: 28, stealBux: 25, addCurse: "hot_potato", line: "collected a molten forge toll (-25$ + hot potato)!!" }
+    ]
+  },
+
+  hell_imp: {
+    id: "hell_imp",
+    name: "Carpark Imp",
+    emoji: "😈",
+    tier: 4,
+    realm: "hell",
+    maxHp: 28,
+    startBlock: 0,
+    attacksPerPlayer: 2,
+    leaveChance: 0.05,
+    trait: "carpark imp: attacks twice per turn & shoves hot potatoes into your deck!",
+    image: "webp/enemy_hell_imp.webp",
+    fallbackImage: "webp/enemy_racoon.webp",
+    introLines: ["HEHEHE WELCOME DOWNSTAIRS!!", "hot trolley coming through!!", "no aircon down here {player}!!"],
+    hurtLines: ["YOWCH!!", "hehe that tickled!!", "TELLING SATAN ON U!!"],
+    moves: [
+      { id: "imp_poke", label: "pitchfork poke", min: 4, max: 6, line: "poked u with a tiny pitchfork" },
+      { id: "imp_spud", label: "lava spud (+potato)", min: 4, max: 5, addCurse: "hot_potato", line: "tossed a lava potato into your deck!" }
+    ]
+  },
+
+  hell_lawyer: {
+    id: "hell_lawyer",
+    name: "Demon Lawyer",
+    emoji: "👹💼",
+    tier: 4,
+    realm: "hell",
+    maxHp: 36,
+    startBlock: 8,
+    attacksPerPlayer: 1,
+    leaveChance: 0.02,
+    trait: "demon lawyer: starts armoured, steals 10 le coin & serves hell parking tickets!",
+    image: "webp/enemy_hell_lawyer.webp",
+    fallbackImage: "webp/enemy_taxauditor.webp",
+    introLines: ["sign on the flaming dotted line {player}", "my hourly fee is one soul", "did u read clause 666?"],
+    hurtLines: ["OBJECTION!!", "CONTEMPT OF HELL COURT!!", "SUING YOUR BLOODLINE!!"],
+    moves: [
+      { id: "subpoena", label: "hell summons (+ticket)", min: 7, max: 9, addCurse: "parking_ticket", line: "served a Hell Parking Summons!!" },
+      { id: "retainer", label: "infernal retainer (-10$)", min: 6, max: 8, stealBux: 10, selfBlock: 6, line: "billed an infernal retainer (-10$ & +6 blk)" }
+    ]
+  },
+
+  hell_cerberus: {
+    id: "hell_cerberus",
+    name: "3-Headed Bin Dog",
+    emoji: "🐕🔥",
+    tier: 4,
+    realm: "hell",
+    maxHp: 34,
+    startBlock: 2,
+    attacksPerPlayer: 2,
+    leaveChance: 0.03,
+    trait: "3-headed bin dog: attacks twice, heals off scraps & swipes cards!",
+    image: "webp/enemy_hell_cerberus.webp",
+    fallbackImage: "webp/enemy_floridaman.webp",
+    introLines: ["*TRIPLE GROWLING*", "BARK BARK BARK!!", "*raiding a flaming wheelie bin*"],
+    hurtLines: ["*TRIPLE WHIMPER*", "GRRR!!", "*snaps all 3 jaws*"],
+    moves: [
+      { id: "triple_bite", label: "hell chomp (+4 hp)", min: 5, max: 7, selfHeal: 4, line: "bit your ankle with 3 heads (+4 hp)" },
+      { id: "bin_snatch", label: "flaming swipe", min: 5, max: 6, stealCardChance: 0.35, line: "chewed straight into your deck!" }
+    ]
+  },
+
+  boss_satan: {
+    id: "boss_satan",
+    name: "SATAN (REGIONAL MANAGER)",
+    emoji: "😈👔",
+    tier: 5,
+    bossOnly: true,
+    realm: "hell",
+    maxHp: 56,
+    startBlock: 12,
+    attacksPerPlayer: 1,
+    leaveChance: 0,
+    trait: "STAGE 4 BOSS: tosses lava hot potatoes, summons Carpark Imps & goes FULL BRIMMSTONE below 50% HP!",
+    image: "webp/enemy_boss_satan.webp",
+    fallbackImage: "webp/enemy_boss_manager.webp",
+    introLines: ["WELCOME TO HELL - RIGHT BELOW THE ATO!!", "I AM THE REGIONAL MANAGER OF THE UNDERWORLD!!", "NO AIRCON DOWN HERE {player}!!"],
+    hurtLines: ["NOW WE'RE COOKING!!", "WATCH THE HORNS!!", "OH YOU'RE GETTING OVERTIME DOWN HERE!!"],
+    moves: [
+      { id: "satan_contract", label: "LAVA AUDIT (+potato)", min: 9, max: 12, addCurse: "hot_potato", selfBlock: 7, line: "tossed a scorching potato (+7 blk)!!" },
+      { id: "satan_brimmstone", label: "BRIMMSTONE SLAM (psn)", min: 10, max: 14, poison: 2, line: "unleashed hellfire brimmstone (+2 psn)!!" },
+      { id: "satan_rage", label: "HELLFIRE QUOTA", min: 8, max: 11, selfAnnoy: 2, stealBux: 10, line: "raised the underworld quota (+annoyed & -10$)!!" },
+      { id: "summon_imp", label: "SUMMON CARPARK IMP", min: 0, max: 0, summonType: "hell_imp", line: "SUMMONED A CARPARK IMP FROM AISLE 666!!" }
+    ]
+  },
+
+  angel_bouncer: {
+    id: "angel_bouncer",
+    name: "Pearly Gates Bouncer",
+    emoji: "👼🕶️",
+    tier: 5,
+    realm: "heaven",
+    maxHp: 38,
+    startBlock: 10,
+    startEvade: 1,
+    attacksPerPlayer: 1,
+    leaveChance: 0.02,
+    trait: "pearly gates bouncer: dodges 1st hit every turn, heavy block & velvet-rope stun!",
+    image: "webp/enemy_angel_bouncer.webp",
+    fallbackImage: "webp/enemy_mallcop.webp",
+    introLines: ["name's not on the Book of Life pal", "no thongs past the Pearly Gates", "velvet rope stays closed"],
+    hurtLines: ["SECURITY!! ARCHANGEL BACKUP!!", "MY SUNGLASSES!!", "DENIED ENTRY!!"],
+    moves: [
+      { id: "rope_stun", label: "velvet rope (stun!)", min: 6, max: 8, stun: 1, line: "clipped u with the golden rope (stunned!)" },
+      { id: "vibe_check", label: "pearly vibe check", min: 8, max: 11, selfBlock: 8, line: "vibe-checked your soul (+8 blk)" }
+    ]
+  },
+
+  biblical_wheel: {
+    id: "biblical_wheel",
+    name: "Biblically Accurate Wheel",
+    emoji: "👁️🔥",
+    tier: 5,
+    realm: "heaven",
+    maxHp: 36,
+    startBlock: 4,
+    attacksPerPlayer: 2,
+    leaveChance: 0.01,
+    trait: "biblically accurate wheel: attacks twice, blinds u (embarrassed!) & buffs itself.",
+    image: "webp/enemy_biblical_wheel.webp",
+    fallbackImage: "webp/enemy_boss_irs.webp",
+    introLines: ["BE NOT AFRAID (actually be afraid)", "*400 EYES BLINKING IN UNISON*", "*deafening heavenly chord*"],
+    hurtLines: ["MY SACRED SPOKES!!", "*FRANTIC EYEBALL SPINNING*", "BE SLIGHTLY AFRAID!!"],
+    moves: [
+      { id: "eye_beam", label: "400-eye glare", min: 5, max: 7, embarrass: true, line: "stared into your soul (embarrassed!)" },
+      { id: "holy_spin", label: "sacred wheelspin", min: 6, max: 8, selfAnnoy: 1, line: "spun at 9,000 RPM (+annoyed)" }
+    ]
+  },
+
+  cloud_karen: {
+    id: "cloud_karen",
+    name: "Heavenly HOA Angel",
+    emoji: "👼💇‍♀️",
+    tier: 5,
+    realm: "heaven",
+    maxHp: 40,
+    startBlock: 6,
+    attacksPerPlayer: 1,
+    leaveChance: 0.02,
+    trait: "heavenly HOA angel: heals ALL allies, shields up & embarrasses u with heavenly sermons!",
+    image: "webp/enemy_cloud_karen.webp",
+    fallbackImage: "webp/enemy_karen.webp",
+    introLines: ["YOUR CLOUD LAWN IS TWO MILLIMETRES TOO TALL!!", "I KNOW GOD PERSONALLY!!", "NO CARPARK RIFFRAFF IN PARADISE!!"],
+    hurtLines: ["CALLING ST. PETER!!", "THAT IS A MORTAL SIN!!", "MY HALO!!"],
+    moves: [
+      { id: "choir_heal", label: "cloud HOA blessing (+8 ALL)", min: 6, max: 8, healTeam: 8, selfBlock: 6, line: "blessed the cloud squad (+8 HP all & +6 blk)!" },
+      { id: "sermon", label: "loud heavenly lecture", min: 8, max: 11, embarrass: true, selfAnnoy: 2, line: "lectured your entire bloodline (embarrassed + annoyed)!" }
+    ]
+  },
+
+  boss_god: {
+    id: "boss_god",
+    name: "GOD",
+    emoji: "👑☀️",
+    tier: 6,
+    bossOnly: true,
+    realm: "heaven",
+    maxHp: 66,
+    startBlock: 16,
+    startEvade: 1,
+    attacksPerPlayer: 1,
+    leaveChance: 0,
+    trait: "STAGE 5 BOSS: dodges 1st hit every turn, Sin Judgment scales with your total kills, summons Bouncers & goes PHASE 2 below 50% HP!",
+    image: "webp/enemy_god.webp",
+    fallbackImage: "webp/enemy_boss_irs.webp",
+    introLines: ["REVIEWING YOUR RUN HISTORY, {player}...", "YOU FOUGHT THROUGH COLES, THE ATO, AND HELL - NOW FACE FINAL JUDGMENT.", "WELCOME TO HEAVEN."],
+    hurtLines: ["AN INTERESTING MORTAL ARGUMENT.", "MY HALO REMAINS UNDIMMED.", "PENALTY LIGHTNING QUEUED."],
+    moves: [
+      { id: "sin_judgment", label: "SIN JUDGMENT (+1/3 kills)", base: 7, isSinsBill: true, line: "weighed EVERY kill on your record!!" },
+      { id: "divine_smite", label: "EXECUTIVE SMITE", min: 11, max: 15, embarrass: true, selfBlock: 10, line: "dropped heavenly lightning (+10 blk & embarrassed)!!" },
+      { id: "angelic_heal", label: "DIVINE QUORUM (+10 ALL)", min: 9, max: 12, healTeam: 10, selfAnnoy: 2, line: "blessed the heavens (+10 HP all & +annoyed)!!" },
+      { id: "summon_bouncer", label: "PAGE PEARLY BOUNCER", min: 0, max: 0, summonType: "angel_bouncer", line: "PAGED A PEARLY GATES BOUNCER!!" }
     ]
   }
 };
@@ -1731,6 +2342,26 @@ const GOOF_TRIVIA_BANK = [
       { id: "forgive", label: "He politely waives rent for the month", outcome: "ambush", ambushEnemies: [{ typeId: "landlord" }], note: "HAHAHA AS IF!! A Landlord kicked open the cab door!! FIGHT!!" },
       { id: "card", label: "Steals your highest rarity card", outcome: "bad", note: "Nope! (-6 dmg)" },
       { id: "sleep", label: "He falls asleep", outcome: "ok", note: "Wishful thinking. +10 le coin." }
+    ]
+  },
+  {
+    id: "gun_grip_slots",
+    q: "How many hand slots does an UN-UPGRADED gun take up?",
+    options: [
+      { id: "two", label: "2 hand slots (1 with Grip upgrade!)", outcome: "best", note: "CERTIFIED GUN NUT! +45 le coin & +1 bullet!" },
+      { id: "one", label: "1 hand slot", outcome: "bad", note: "NOPE! It's chunky! (-6 dmg)" },
+      { id: "zero", label: "0 hand slots", outcome: "ok", note: "Only with Infinite Armory dev abuse lol. +10 le coin." },
+      { id: "five", label: "5 hand slots", outcome: "ambush", ambushEnemies: [{ typeId: "floridaman" }], note: "WRONG! Florida Man challenged your math!! FIGHT!!" }
+    ]
+  },
+  {
+    id: "merchant_grudge",
+    q: "What happens if you punch THE COLES MERCHANT and then escape?",
+    options: [
+      { id: "addcount", label: "He remembers & hits you with ADDCOUNT markup!", outcome: "best", note: "SHOPPING ETIQUETTE MASTER! +40 le coin!" },
+      { id: "discount", label: "He gives you 50% off out of fear", outcome: "bad", note: "Dream on! (-6 dmg)" },
+      { id: "closed", label: "He closes Coles forever", outcome: "ok", note: "Only if u actually kill him! +10 le coin." },
+      { id: "arrest", label: "Nothing at all", outcome: "ambush", ambushEnemies: [{ typeId: "mallcop" }], note: "WRONG! Security heard u! FIGHT!!" }
     ]
   }
 ];
@@ -1924,7 +2555,7 @@ const MYSTERY_EVENTS = [
     host: "💼 SUIT GUY",
     badge: "GAMESHOW",
     title: "DEAL OR NO DEAL (ALLEYWAY)",
-    text: "\"Three briefcases on a milk crate. Pick a case — careful, one of them is a live ambush!!\"",
+    text: "\"Three briefcases on a milk crate. Pick a case - careful, one of them is a live ambush!!\"",
     isGameshow: true,
     choices: [
       { id: "case_0", label: "Open Briefcase #1", cost: 0 },
@@ -1938,7 +2569,7 @@ const MYSTERY_EVENTS = [
     host: "🏷️ BOB BARKER CLONE",
     badge: "GAMESHOW",
     title: "THE PRICE IS WRONG!",
-    text: "\"COME ON DOWN!! Guess the real price of this genuine carpark treasure — guess terribly and face the studio bouncers!!\"",
+    text: "\"COME ON DOWN!! Guess the real price of this genuine carpark treasure - guess terribly and face the studio bouncers!!\"",
     isGameshow: true,
     choices: []
   },
@@ -1947,7 +2578,7 @@ const MYSTERY_EVENTS = [
     host: "🚪 SKETCHY HOST",
     badge: "GAMESHOW",
     title: "LET'S MAKE A BAD DEAL",
-    text: "\"Pick one of three ominous doors behind Coles — riches or a surprise street fight!\"",
+    text: "\"Pick one of three ominous doors behind Coles - riches or a surprise street fight!\"",
     isGameshow: true,
     choices: [
       { id: "door_0", label: "Open Door #1 (Painted Red)", cost: 0 },
@@ -2037,6 +2668,128 @@ const MYSTERY_EVENTS = [
       { id: "coins", label: "scrape loose change off top (+25 le coin)", cost: 0 },
       { id: "leave", label: "unplug it (+6 hp)", cost: 0 }
     ]
+  },
+  {
+    id: "gun_range",
+    host: "🎯 SHADY RANGE",
+    badge: "GUNSMITH TIP",
+    title: "backyard shooting range",
+    text: "bullet casings everywhere. a guy in ear muffs nods toward a locked shed...",
+    choices: [
+      { id: "visit_smith", label: "bribe guard to visit THE GUNSMITH (40 le coin)", cost: 40 },
+      { id: "scavenge", label: "scoop loose brass (free 1 Single Bullet card)", cost: 0 },
+      { id: "leave", label: "cover your ears and leave (+6 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "scratch_off",
+    host: "🎟️ 2AM SERVO",
+    badge: "GAMBLE",
+    title: "sketchy servo scratch-offs",
+    text: "the guy behind the plexiglass slides a shiny $20 scratchie across the counter.",
+    choices: [
+      { id: "big_ticket", label: "buy $25 Gold Scratchie (huge loot OR dud!)", cost: 25 },
+      { id: "cheap_ticket", label: "buy $10 Cheap Scratchie (safe-ish)", cost: 10 },
+      { id: "slurpee", label: "just grab a $4 Slurpee (+10 hp)", cost: 4 }
+    ]
+  },
+  {
+    id: "dumpster_dive",
+    host: "🗑️ COLES BIN",
+    badge: "GREMLIN",
+    title: "behind-coles dumpster dive",
+    text: "something is glowing inside the green dumpster. could be treasure. could be raccoons.",
+    choices: [
+      { id: "dive", label: "dive headfirst (rare/uncommon card, 40% ambush!)", cost: 0 },
+      { id: "trade_snack", label: "feed raccoon a chip (+30 le coin)", cost: 0 },
+      { id: "leave", label: "walk away smelling clean (+5 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "crypto_pitch",
+    host: "📊 SEMINAR",
+    badge: "SCAM",
+    title: "food court crypto seminar",
+    text: "\"BRO, 1000X LEVERAGE ON GOOSECOIN TRUST ME.\"",
+    choices: [
+      { id: "invest", label: "invest 30 le coin (50% win 90$ / 50% rugged)", cost: 30 },
+      { id: "steal_laptop", label: "yoink his display laptop (+35 le coin & 40% fight)", cost: 0 },
+      { id: "leave", label: "report him to mall security (+10 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "bunnings_raffle",
+    host: "🌭 VOLUNTEER",
+    badge: "RAFFLE",
+    title: "bunnings sausage raffle",
+    text: "\"tickets 15 le coin mate! proceeds go to... uh, the carpark fence.\"",
+    choices: [
+      { id: "ticket", label: "buy raffle ticket (15 le coin -> relic or rare card!)", cost: 15 },
+      { id: "double_snag", label: "grab 2 snags (+12 hp & Bunnings Snag card)", cost: 0 },
+      { id: "leave", label: "walk past the hardware aisle (+5 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "black_magic",
+    host: "🕯️ OCCULTIST",
+    badge: "BLACK MAGIC",
+    title: "back-alley chalk circle",
+    text: "candles flicker behind the bins. the occultist offers dark favors (and boss revivals with ADDCOUNT).",
+    choices: [
+      { id: "revive_merchant", label: "Revive THE COLES MERCHANT (-6 MaxHP, +50% ADDCOUNT!)", cost: 0 },
+      { id: "revive_gunsmith", label: "Revive THE GUNSMITH (-8 MaxHP, +100% ADDCOUNT!)", cost: 0 },
+      { id: "blood_pact", label: "Blood Pact (-5 MaxHP -> +120 le coin & random relic)", cost: 0 },
+      { id: "purge_curse", label: "Exorcise a Curse (+15 hp & remove 1 curse)", cost: 0 },
+      { id: "leave", label: "step out of the circle (+8 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "bounty_board",
+    host: "📋 MOST WANTED",
+    badge: "BOUNTY",
+    title: "carpark bounty board",
+    text: "someone stapled a stack of wanted posters to a streetlight.",
+    choices: [
+      { id: "hunt_bounty", label: "Hunt Armored+Angry Elite (+100$ & Elite Relic!)", cost: 0 },
+      { id: "claim_rep", label: "Cash in your notoriety (need 5+ kills -> +55$)", cost: 0 },
+      { id: "leave", label: "ignore the posters (+6 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "vending_machine",
+    host: "🥤 VENDING BOT",
+    badge: "2AM SNACK",
+    title: "glitching vending machine",
+    text: "Row C4 glows ominously. the card reader sparks.",
+    choices: [
+      { id: "buy_mystery", label: "Insert 15 le coin (random rare/ammo card)", cost: 15 },
+      { id: "kick", label: "Kick the glass (60% free loot / 40% Mall Cop fight!)", cost: 0 },
+      { id: "leave", label: "walk away (+6 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "devil_crossroads",
+    host: "😈 INFERNAL BROKER",
+    badge: "HELL DEAL",
+    title: "devil's bargain table",
+    text: "\"Step right up to the flaming folding table! Trade a slice of your soul for pure power - no refunds!\"",
+    choices: [
+      { id: "sell_hp", label: "Sign in Blood (-6 MaxHP -> +90$ & Rare Hell/Heaven Card)", cost: 0 },
+      { id: "gamble_relic", label: "Roll Infernal Dice (50% BOSS RELIC / 50% HELL AMBUSH!)", cost: 0 },
+      { id: "leave", label: "Politely decline (+8 hp)", cost: 0 }
+    ]
+  },
+  {
+    id: "pearly_gates_audit",
+    host: "👼 ST. PETER",
+    badge: "HEAVEN CHECK",
+    title: "pearly gates vibe check",
+    text: "\"Checking your Goofdeck kill log... let's see if you qualify for the VIP Cloud Lounge.\"",
+    choices: [
+      { id: "check_vibe", label: "Submit to Vibe Check (<=8 kills: Relic + Full Heal! / 9+: HEAVEN AMBUSH!)", cost: 0 },
+      { id: "donate", label: "Drop a 'Charity Donation' (45 le coin -> Holy Water + +12 HP)", cost: 45 },
+      { id: "leave", label: "Sneak back down the cloud stairs (+7 hp)", cost: 0 }
+    ]
   }
 ];
 
@@ -2049,7 +2802,7 @@ function getCardDesc(cardObj, playerRef, isModal = true, html = false) {
   const def = CARD_LIBRARY[cardObj.id];
   const lvl = cardObj.level || 1;
   const target = isModal ? null : getTargetEnemy();
-  return def.getDesc(lvl, playerRef, { target, isModal, html });
+  return def.getDesc(lvl, playerRef, { target, isModal, html, cardObj });
 }
 
 Object.assign(RELIC_LIBRARY, {
@@ -2087,6 +2840,215 @@ Object.assign(RELIC_LIBRARY, {
     boss: false,
     devOnly: true,
     desc: "DEV RELIC: if the gun has ammo, it ALWAYS hits (prioritizing blue) & never consumes bullets."
+  },
+  one_punch: {
+    id: "one_punch",
+    name: "One Punch Glove",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: your first attack each turn deals 10x damage and strips all enemy block."
+  },
+  copy_machine: {
+    id: "copy_machine",
+    name: "Ctrl+C Ctrl+V",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: playing any non-gun, non-ammo card adds a copy back into your hand."
+  },
+  time_freeze: {
+    id: "time_freeze",
+    name: "Za Warudo",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: all enemies start every enemy turn STUNNED for 1 turn."
+  },
+  bottomless_deck: {
+    id: "bottomless_deck",
+    name: "Bottomless Pockets",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: +5 max hand size and draw up to 9 cards per turn."
+  },
+  coles_manager_key: {
+    id: "coles_manager_key",
+    name: "Master Register Key",
+    boss: false,
+    merchant: true,
+    desc: "MERCHANT RELIC: all attack cards deal +6 bonus dmg & shred half of enemy block before hitting."
+  },
+  infinite_apron: {
+    id: "infinite_apron",
+    name: "Merchant's Ammo Apron",
+    boss: false,
+    merchant: true,
+    desc: "MERCHANT RELIC: start every fight with 1 bullet card (20% blue) & gun shots have 50% chance to keep the shell."
+  },
+  loyalty_platinum: {
+    id: "loyalty_platinum",
+    name: "Flybuys Platinum",
+    boss: false,
+    merchant: true,
+    desc: "MERCHANT RELIC: +1 max NRG, +10 block at start of every turn & heal +15 HP after every fight."
+  },
+  down_down_stamp: {
+    id: "down_down_stamp",
+    name: "Big Red Down-Down Hand",
+    boss: false,
+    merchant: true,
+    desc: "MERCHANT RELIC: first card played each turn costs 0 NRG & applies 2 oiled to ALL enemies."
+  },
+  coles_trolley_pass: {
+    id: "coles_trolley_pass",
+    name: "Golden Trolley Token",
+    boss: false,
+    merchant: true,
+    desc: "MERCHANT RELIC: gain +15 le coin every turn & randomly upgrade (+1) a card after every fight."
+  },
+  spare_magazine: {
+    id: "spare_magazine",
+    name: "Tactical Waistband",
+    boss: false,
+    desc: "+2 max hand size (awesome for carrying guns)."
+  },
+  coupon_stash: {
+    id: "coupon_stash",
+    name: "Flybuys Hoarder",
+    boss: false,
+    desc: "gain +15 le coin every time you enter a Shop or Campfire."
+  },
+  spicy_sauce: {
+    id: "spicy_sauce",
+    name: "Sriracha Bottle",
+    boss: false,
+    desc: "your first attack each turn also applies 1 oiled."
+  },
+  lucky_rabbit: {
+    id: "lucky_rabbit",
+    name: "Suspicious Rabbit Foot",
+    boss: false,
+    desc: "draw +1 extra card on Turn 1 & +10% better rare card odds."
+  },
+  gold_trigger: {
+    id: "gold_trigger",
+    name: "Gold-Plated Trigger",
+    boss: true,
+    desc: "BOSS RELIC: all guns cost 0 NRG to fire & +25% chance to keep the bullet."
+  },
+  mega_pockets: {
+    id: "mega_pockets",
+    name: "Trench Coat",
+    boss: true,
+    desc: "BOSS RELIC: +3 max hand size & draw +1 extra card every turn."
+  },
+  dual_wield_god: {
+    id: "dual_wield_god",
+    name: "Infinite Armory",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: guns take 0 hand slots, fire unlimited times for 0 NRG (no drain), & gain +1 blue bullet every turn."
+  },
+  forge_heart: {
+    id: "forge_heart",
+    name: "Heart of the Forge",
+    boss: false,
+    gunsmith: true,
+    desc: "GUNSMITH RELIC: guns take 0 hand slots, cost 0 NRG, never drain NRG & fire up to 2x per turn."
+  },
+  eternal_blueprint: {
+    id: "eternal_blueprint",
+    name: "Masterwork Blueprint",
+    boss: false,
+    gunsmith: true,
+    desc: "GUNSMITH RELIC: every turn load +2 normal & +1 blue bullet (and auto-convert first gun to MAG 30N/3B if needed)."
+  },
+  molten_trigger: {
+    id: "molten_trigger",
+    name: "Molten Hair-Trigger",
+    boss: false,
+    gunsmith: true,
+    desc: "GUNSMITH RELIC: gun hits deal 3x dmg (29,997!), ignore evade & apply 3 oiled to ALL enemies on shot or click."
+  },
+  smith_apron: {
+    id: "smith_apron",
+    name: "Blacksmith's Lead Apron",
+    boss: false,
+    gunsmith: true,
+    desc: "GUNSMITH RELIC: +2 max NRG, +25 block at start of every turn & immune to stunned/embarrassed."
+  },
+  voodoo_doll: {
+    id: "voodoo_doll",
+    name: "Voodoo Doll",
+    boss: false,
+    desc: "whenever an enemy takes poison dmg, splash 2 dmg to another random enemy."
+  },
+  rusty_horseshoe: {
+    id: "rusty_horseshoe",
+    name: "Rusty Horseshoe",
+    boss: false,
+    desc: "dodge the very first unblocked enemy attack against you each fight."
+  },
+  black_credit_card: {
+    id: "black_credit_card",
+    name: "Black Credit Card",
+    boss: true,
+    desc: "BOSS RELIC: 30% off everything in shops & +25 bonus le coin after every fight."
+  },
+  self_checkout_scanner: {
+    id: "self_checkout_scanner",
+    name: "Stolen Price Scanner",
+    boss: false,
+    merchant: true,
+    desc: "MERCHANT RELIC: gain +4 le coin every time you deal 15+ dmg in a single hit."
+  },
+  slag_furnace: {
+    id: "slag_furnace",
+    name: "Slag Furnace",
+    boss: false,
+    gunsmith: true,
+    desc: "GUNSMITH RELIC: non-gun attacks vs oiled enemies deal +10 bonus dmg & splash 1 oiled to all others."
+  },
+  necromancer_ring: {
+    id: "necromancer_ring",
+    name: "Necromancer Ring",
+    boss: false,
+    devOnly: true,
+    desc: "DEV RELIC: instant-execute normal/Act bosses at <=50% HP (3x dmg vs Merchant/Gunsmith below 50%)."
+  },
+  devils_pitchfork: {
+    id: "devils_pitchfork",
+    name: "Devil's Pitchfork",
+    boss: false,
+    desc: "whenever you apply oil or ignite an enemy, splash 4 bonus dmg to ALL oiled enemies."
+  },
+  halo_ring: {
+    id: "halo_ring",
+    name: "Plastic Halo",
+    boss: false,
+    desc: "start every fight with +6 block & immune to embarrassed."
+  },
+  angel_wings: {
+    id: "angel_wings",
+    name: "Angel Wings",
+    boss: true,
+    desc: "BOSS RELIC: gain 1 evade at the start of every 2nd turn & heal +10 extra hp after every fight."
+  },
+  hell_credit: {
+    id: "hell_credit",
+    name: "Hell Credit Card",
+    boss: true,
+    desc: "BOSS RELIC: +1 max NRG & +40% le coin after every fight, but take 2 dmg at the start of each fight."
+  },
+  gym_membership: {
+    id: "gym_membership",
+    name: "Gym Membership",
+    boss: false,
+    desc: "permanently gain +5 max HP (and heal 5 HP) after every fight won."
+  },
+  protein_bucket: {
+    id: "protein_bucket",
+    name: "Protein Bucket",
+    boss: true,
+    desc: "BOSS RELIC: instantly gain +35 max HP (healed), and heal +20 extra HP after every fight."
   }
 });
 
@@ -2102,7 +3064,13 @@ function getEnemyVariants(enemy) {
 }
 
 function getEffectiveCardCost(p, cardObj) {
-  if (cardObj.id === "gun" && (hasRelic(p, "instaloader") || (hasRelic(p, "speedloader") && !p.usedSpeedloader))) {
+  if (p && isLiteralGodPlayer(p)) return 0;
+  if (cardObj.id === "gun") {
+    const g = getGunForCard(p, cardObj);
+    if (hasRelic(p, "instaloader") || hasRelic(p, "dual_wield_god") || hasRelic(p, "forge_heart") || hasRelic(p, "gold_trigger")) return 0;
+    if (hasRelic(p, "speedloader") && g && !g.usedSpeedloader) return 0;
+  }
+  if (hasRelic(p, "down_down_stamp") && p && !p.usedDownDownThisTurn) {
     return 0;
   }
   return CARD_LIBRARY[cardObj.id].cost;

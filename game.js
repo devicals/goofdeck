@@ -21,7 +21,21 @@ const state = {
   wave: 1,
   fightsWon: 0,
   nodeType: "fight",
+  nodeRisk: "normal",
   isMerchantFight: false,
+  isGunsmithFight: false,
+  merchantDefeated: false,
+  merchantGrudge: {},
+  gunsmithDefeated: false,
+  gunsmithGrudge: {},
+  foughtSuperBoss: false,
+  merchantRevived: 0,
+  gunsmithRevived: 0,
+  stageAnomaly: "none",
+  merchantParticipants: null,
+  merchantSpectators: {},
+  lastEventId: null,
+  lastRelicEligible: null,
   endlessMode: false,
   onTitleScreen: false,
   stageMap: null,
@@ -36,6 +50,8 @@ const state = {
   pendingReward: null,
   pendingPath: null,
   pendingShop: null,
+  pendingGunsmith: null,
+  pendingGunPick: null,
   pendingCampfire: null,
   pendingEvent: null,
   pendingVictory: null,
@@ -118,10 +134,15 @@ const bgPreloadQueue = [];
 
 function fmtBigNum(n) {
   const num = Number(n) || 0;
-  if (num >= 1e12) return `${(num / 1e12).toFixed(1)}T`;
-  if (num >= 1e9) return `${(num / 1e9).toFixed(1)}B`;
-  if (num >= 1e6) return `${(num / 1e6).toFixed(1)}M`;
-  if (num >= 10000) return `${(num / 1e3).toFixed(1)}K`;
+  const abs = Math.abs(num);
+  const fmt = (val, suf) => `${(val).toFixed(1).replace(/\.0$/, "")}${suf}`;
+  if (abs >= 1e21) return num.toExponential(1);
+  if (abs >= 1e18) return fmt(num / 1e18, "Qi");
+  if (abs >= 1e15) return fmt(num / 1e15, "Qa");
+  if (abs >= 1e12) return fmt(num / 1e12, "T");
+  if (abs >= 1e9) return fmt(num / 1e9, "B");
+  if (abs >= 1e6) return fmt(num / 1e6, "M");
+  if (abs >= 1e4) return fmt(num / 1e3, "K");
   return String(num);
 }
 
@@ -191,36 +212,62 @@ function loadArt(rawPath, onReady, isBg = false, onFail = null) {
   };
 
   let settled = false;
-  const loader = new Image();
-  activeLoaders.set(imgPath, loader);
-  loader.decoding = "async";
-  if (!countedAsBg) loader.fetchPriority = "high";
-
-  const timer = setTimeout(() => {
-    if (settled) return;
-    settled = true;
-    loader.onload = null;
-    loader.onerror = null;
-    finishFail();
-  }, 9000);
-
-  loader.onload = () => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    finishSuccess(imgPath);
+  const fallbackImageLoad = () => {
+    const loader = new Image();
+    activeLoaders.set(imgPath, loader);
+    if (!countedAsBg) loader.fetchPriority = "high";
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      loader.onload = null;
+      loader.onerror = null;
+      finishFail();
+    }, 4000);
+    loader.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      finishSuccess(imgPath);
+    };
+    loader.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      finishFail();
+    };
+    loader.src = imgPath;
   };
-  loader.onerror = () => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    finishFail();
-  };
-  loader.src = imgPath;
+
+  if (location.protocol === "file:" || typeof fetch !== "function" || typeof URL === "undefined" || !URL.createObjectURL) {
+    fallbackImageLoad();
+    return;
+  }
+
+  activeLoaders.set(imgPath, true);
+  fetch(imgPath)
+    .then((res) => {
+      if (!res.ok) throw new Error("missing");
+      return res.blob();
+    })
+    .then((blob) => {
+      if (settled) return;
+      settled = true;
+      const blobUrl = URL.createObjectURL(blob);
+      finishSuccess(blobUrl);
+    })
+    .catch((err) => {
+      if (settled) return;
+      if (err && err.message === "missing") {
+        settled = true;
+        finishFail();
+      } else {
+        fallbackImageLoad();
+      }
+    });
 }
 
 function pumpPreloadQueue() {
-  const maxBg = 6;
+  const maxBg = 2;
   if (activeVisibleLoads > 0) return;
   while (activeBgLoads < maxBg && bgPreloadQueue.length > 0) {
     const nextPath = bgPreloadQueue.shift();
@@ -259,29 +306,20 @@ function priorityPreloadForBattle() {
 
 function preloadAllArt() {
   queueBgArt("webp/coin.webp");
+  queueBgArt("webp/bg_stage1.webp");
+  queueBgArt("webp/merchant.webp");
+  queueBgArt("webp/campfire.webp");
+  queueBgArt("webp/forge.webp");
+  queueBgArt("webp/event.webp");
+  queueBgArt("webp/bg_map.webp");
   queueBgArt("webp/gun_0.webp");
   queueBgArt("webp/gun_1.webp");
-  queueBgArt("webp/gun_1b1.webp");
-  queueBgArt("webp/campfire.webp");
-  queueBgArt("webp/event.webp");
-  queueBgArt("webp/merchant.webp");
-  queueBgArt("webp/fx_explosion.webp");
-  queueBgArt("webp/bg_map.webp");
-  queueBgArt("webp/bg_stage1.webp");
-  Object.values(ENEMY_TYPES).forEach((e) => {
-    if (!e.bossOnly && !["binchicken", "landlord", "cryptobro", "emu"].includes(e.id)) {
-      queueBgArt(e.image);
-    }
-  });
-  Object.values(CARD_LIBRARY).forEach((def) => {
-    if (def.image) queueBgArt(def.image);
-  });
-  setTimeout(pumpPreloadQueue, 400);
+  setTimeout(pumpPreloadQueue, 1800);
 }
 
 function applyArenaTheme() {
   const body = document.body;
-  body.classList.remove("theme-act1", "theme-act2", "theme-act3", "theme-act4", "theme-shop", "theme-campfire", "theme-event");
+  body.classList.remove("theme-act1", "theme-act2", "theme-act3", "theme-act4", "theme-act5", "theme-act6", "theme-shop", "theme-campfire", "theme-event");
   const act = getActInfo(state.wave);
 
   let bgPath = act.bgImage;
@@ -289,6 +327,9 @@ function applyArenaTheme() {
 
   if (state.onTitleScreen) {
     themeCls = "theme-act1";
+  } else if (state.pendingGunsmith || state.isGunsmithFight) {
+    themeCls = "theme-campfire";
+    bgPath = "webp/forge.webp";
   } else if (state.pendingShop || state.isMerchantFight) {
     themeCls = "theme-shop";
     bgPath = "webp/bg_shop.webp";
@@ -300,22 +341,54 @@ function applyArenaTheme() {
   }
 
   body.classList.add(themeCls);
+  body.classList.toggle("on-title-screen", Boolean(state.onTitleScreen));
   if (els.waveCorner) {
     els.waveCorner.classList.toggle("hidden", Boolean(state.onTitleScreen || state.pendingClassPick));
   }
   if (els.waveActTag) {
-    els.waveActTag.textContent = state.isMerchantFight ? "COLES BOSS FIGHT" : `ACT ${act.act} • ${act.name}`;
+    els.waveActTag.textContent = state.isMerchantFight ? "COLES BOSS FIGHT" : `STAGE ${act.act} • ${act.name}`;
+  }
+  const threatTag = document.getElementById("wave-threat-tag");
+  if (threatTag) {
+    const threat = typeof getPartyThreatBonus === "function" ? getPartyThreatBonus() : 0;
+    const risk = state.nodeRisk || "normal";
+    const showRisk = !state.isMerchantFight && !state.onTitleScreen && !state.pendingClassPick && (risk === "easy" || risk === "hard");
+    const show = !state.onTitleScreen && !state.pendingClassPick && (threat > 0 || showRisk);
+    threatTag.classList.toggle("hidden", !show);
+    threatTag.classList.toggle("wc-risk-easy", showRisk && risk === "easy");
+    threatTag.classList.toggle("wc-risk-hard", showRisk && risk === "hard");
+    const parts = [];
+    const anom = state.stageAnomaly && STAGE_ANOMALIES && STAGE_ANOMALIES[state.stageAnomaly];
+    if (showRisk) parts.push(`${risk.toUpperCase()} ROUTE`);
+    if (threat > 0) parts.push(`THREAT +${threat}`);
+    if (anom && anom.label && !state.onTitleScreen && !state.pendingClassPick) parts.push(anom.label);
+    threatTag.classList.toggle("hidden", parts.length === 0);
+    threatTag.textContent = parts.join(" • ");
+    threatTag.title = anom && anom.desc ? `${anom.label}: ${anom.desc}` : "";
   }
 
-  body.style.removeProperty("--stage-bg-img");
-  body.classList.remove("has-stage-bg");
-  if (bgPath) {
-    loadArt(bgPath, (url) => {
-      if (document.body.classList.contains(themeCls)) {
-        body.style.setProperty("--stage-bg-img", `url("${url}")`);
+  const bgKey = `${themeCls}|${bgPath || ""}`;
+  if (body.dataset.stageBgKey !== bgKey) {
+    body.dataset.stageBgKey = bgKey;
+    if (!bgPath) {
+      body.style.removeProperty("--stage-bg-img");
+      body.classList.remove("has-stage-bg");
+    } else {
+      const cached = resolvedImages.get(toWebpPath(bgPath));
+      if (cached) {
+        body.style.setProperty("--stage-bg-img", `url("${cached}")`);
         body.classList.add("has-stage-bg");
+      } else {
+        body.style.removeProperty("--stage-bg-img");
+        body.classList.remove("has-stage-bg");
+        loadArt(bgPath, (url) => {
+          if (body.dataset.stageBgKey === bgKey) {
+            body.style.setProperty("--stage-bg-img", `url("${url}")`);
+            body.classList.add("has-stage-bg");
+          }
+        });
       }
-    });
+    }
   }
 }
 
@@ -345,7 +418,8 @@ const SUPPORT_CARD_IDS = new Set([
   "giveteam_6pack_vodka",
   "sunscreen",
   "fire_extinguisher",
-  "bunnings_snag"
+  "bunnings_snag",
+  "holy_water"
 ]);
 
 let ambientDialogStarted = false;
@@ -422,6 +496,9 @@ function createReputation() {
     gunKills: 0,
     slapKills: 0,
     merchantKills: 0,
+    gunsmithKills: 0,
+    satanKills: 0,
+    godKills: 0,
     spared: 0,
     fled: 0,
     healedEnemies: 0,
@@ -459,9 +536,31 @@ function getGlobalBossBarPlayer() {
 function getPlayerRepTitle(p) {
   const rep = state.reputation || createReputation();
   const pl = p || viewedPlayer() || state.players[0];
-  if ((rep.merchantKills || 0) >= 1) return "MERCHANT SLAYER";
+  const w = state.wave || 1;
+  const gKills = rep.godKills || 0;
+  const sKills = rep.satanKills || 0;
+  const gsKills = rep.gunsmithKills || 0;
+  const mKills = rep.merchantKills || 0;
+  const hasBossBar1k = Boolean(pl && isPlayerBossBarEligible(pl) && (pl.maxHp || 0) >= 1000);
+  if (hasBossBar1k && w >= 1000 && gKills >= 3 && sKills >= 1 && gsKills >= 3 && mKills >= 3) {
+    return "god.";
+  }
+  if (w >= 1000) return "MILLENNIUM ANOMALY";
+  if (w >= 500) return "TIME BREAKER";
+  if (w >= 200) return "ETERNAL ANOMALY";
+  if (gKills >= 1 && sKills >= 1) return "USURPER OF CREATION";
+  if (gKills >= 1) return "GODSLAYER";
+  if (sKills >= 1 && gsKills >= 1) return "HELLFORGE EMPEROR";
+  if (gsKills >= 1 && mKills >= 1) return "RETAIL & FORGE TYRANT";
+  if (gsKills >= 1) return "GUNSMITH SLAYER";
+  if (sKills >= 1) return "HELL'S NEW MANAGER";
+  if (mKills >= 1) return "MERCHANT SLAYER";
+  if (w >= 100) return "CENTURY MENACE";
+  if (w >= 71) return "BEYOND HEAVEN WALKER";
+  if (w >= 36) return "AFTERLIFE VETERAN";
+  if (w >= 29) return "HEAVEN CRASHER";
+  if (w >= 22) return "HELLWALKER";
   if (isPlayerBossBarEligible(pl)) return "WALKING BOSS";
-  if ((state.wave || 1) >= 22) return "ENDLESS LEGEND";
   if ((rep.bossesKilled || 0) >= 1 && (rep.kills || 0) >= 6) return "BOSS SLAYER";
   if ((rep.slapKills || 0) >= 3) return "SLAP MASTER";
   if ((rep.nukeKills || 0) >= 4) return "WAR CRIMINAL";
@@ -500,15 +599,25 @@ function renderHistoryLog() {
 
   const first = state.chatLog[0];
   const last = state.chatLog[state.chatLog.length - 1];
-  const key = `${state.chatLog.length}|${first ? first._hid || first.text : ""}|${last ? last._hid || last.text : ""}`;
+  const firstId = String(first ? first._hid || first.text : "");
+  const lastId = Number(last && last._hid ? last._hid : 0);
+  const key = `${state.chatLog.length}|${firstId}|${lastId || (last ? last.text : "")}`;
   if (list.dataset.renderKey === key) return;
-  list.dataset.renderKey = key;
-
   const userHovering = box.matches(":hover");
-  list.innerHTML = "";
+  const prevFirstId = list.dataset.firstHid || "";
+  const prevLastHid = Number(list.dataset.lastHid || 0);
+  const canAppend = prevFirstId === firstId && prevLastHid > 0 && lastId >= prevLastHid && list.children.length > 0;
+  list.dataset.renderKey = key;
+  list.dataset.firstHid = firstId;
+  list.dataset.lastHid = String(lastId);
+
+  const entriesToRender = canAppend
+    ? state.chatLog.filter((en) => (en._hid || 0) > prevLastHid)
+    : state.chatLog;
+  if (!canAppend) list.innerHTML = "";
   const pRef = viewedPlayer() || state.players[0];
 
-  state.chatLog.forEach((entry) => {
+  entriesToRender.forEach((entry) => {
     if (entry.kind === "wave") {
       const div = document.createElement("div");
       div.className = "hl-wave";
@@ -523,32 +632,41 @@ function renderHistoryLog() {
     const icon = document.createElement("div");
     icon.className = "hl-icon";
 
+    const fillIconEl = (el, url, altTxt) => {
+      const im = document.createElement("img");
+      im.decoding = "sync";
+      im.alt = altTxt;
+      im.src = url;
+      el.textContent = "";
+      el.appendChild(im);
+    };
+    const backfillIcons = (artKey, url, altTxt) => {
+      list.querySelectorAll(".hl-icon").forEach((el) => {
+        if (el.dataset.artKey === artKey) fillIconEl(el, url, altTxt);
+      });
+    };
     if (entry.cardId && CARD_LIBRARY[entry.cardId]) {
       const def = CARD_LIBRARY[entry.cardId];
       icon.textContent = def.fallbackEmoji || "🃏";
       const imgPath = def.getImage && pRef ? def.getImage(pRef) : def.image;
       if (imgPath) {
-        loadArt(imgPath, (url) => {
-          if (icon.isConnected) icon.innerHTML = `<img src="${url}" alt="${def.name}" />`;
-        });
+        const key = toWebpPath(imgPath);
+        icon.dataset.artKey = key;
+        if (resolvedImages.has(key)) fillIconEl(icon, resolvedImages.get(key), def.name);
+        else loadArt(imgPath, (url) => backfillIcons(key, url, def.name));
       }
     } else if (entry.enemyType && ENEMY_TYPES[entry.enemyType]) {
       const et = ENEMY_TYPES[entry.enemyType];
-      icon.textContent = et.emoji || "💀";
-      loadArt(
-        et.image,
-        (url) => {
-          if (icon.isConnected) icon.innerHTML = `<img src="${url}" alt="${et.name || et.id}" />`;
-        },
-        false,
-        () => {
-          if (et.fallbackImage) {
-            loadArt(et.fallbackImage, (url) => {
-              if (icon.isConnected) icon.innerHTML = `<img src="${url}" alt="${et.name || et.id}" />`;
-            });
-          }
-        }
-      );
+      icon.textContent = (et.emoji || "💀").slice(0, 2);
+      const key = toWebpPath(et.image);
+      icon.dataset.artKey = key;
+      if (resolvedImages.has(key)) {
+        fillIconEl(icon, resolvedImages.get(key), et.name || et.id);
+      } else {
+        loadArt(et.image, (url) => backfillIcons(key, url, et.name || et.id), false, () => {
+          if (et.fallbackImage) loadArt(et.fallbackImage, (url) => backfillIcons(key, url, et.name || et.id));
+        });
+      }
     } else {
       icon.textContent = entry.kind === "dialog" ? "💬" : entry.kind === "player" ? "⚡" : "•";
     }
@@ -583,6 +701,7 @@ function triggerWalkingBossReaction(bossP) {
     !state.pendingClassPick &&
     !state.pendingPath &&
     !state.pendingShop &&
+    !state.pendingGunsmith &&
     !state.pendingCampfire &&
     !state.pendingEvent &&
     livingEnemies().length > 0;
@@ -591,14 +710,19 @@ function triggerWalkingBossReaction(bossP) {
   playSfx("vine_boom", false);
   showBanner(`${bossP.name.toUpperCase()} IS A BOSS!!`, "banner-bang", false);
   if (net.mode === "client") return;
+  const isLitGod = getPlayerRepTitle(bossP) === "god.";
   livingEnemies().forEach((en) => {
-    setEnemyDialog(
-      en,
-      [...EXTRA_DIALOGUE.gameplayEvents.bossBarActivated, ...REPUTATION_REACTIONS.bossHp],
-      true,
-      getDialogueCtx(bossP, en),
-      true
-    );
+    if (en.typeId === "boss_merchant" || en.typeId === "boss_gunsmith") return;
+    if (en.typeId === "boss_god") {
+      if (isLitGod && ENEMY_REACTIONS.literalGodByType && ENEMY_REACTIONS.literalGodByType.boss_god) {
+        setEnemyDialog(en, ENEMY_REACTIONS.literalGodByType.boss_god, true, getDialogueCtx(bossP, en), true);
+      }
+      return;
+    }
+    const pool = isLitGod && typeof window.pickLiteralGodPool === "function"
+      ? window.pickLiteralGodPool(bossP, en, REPUTATION_REACTIONS.literalGod)
+      : [...EXTRA_DIALOGUE.gameplayEvents.bossBarActivated, ...REPUTATION_REACTIONS.bossHp];
+    setEnemyDialog(en, pool, true, getDialogueCtx(bossP, en), true);
   });
 }
 
@@ -607,18 +731,20 @@ function updateBossHpBar(viewedP) {
   const enemyBossEl = document.getElementById("enemy-boss-hp");
   const hudHp = document.getElementById("hud-hp-box");
   const inNode = Boolean(
-    state.onTitleScreen || state.pendingClassPick || state.pendingPath || state.pendingShop || state.pendingCampfire || state.pendingEvent
+    state.onTitleScreen || state.pendingClassPick || state.pendingPath || state.pendingShop || state.pendingGunsmith || state.pendingCampfire || state.pendingEvent
   );
 
   const bossP = !state.onTitleScreen && !state.pendingClassPick ? getGlobalBossBarPlayer() : null;
   const moveMineUp = Boolean(bossP && viewedP && bossP === viewedP);
 
-  const merchBoss = !inNode ? state.enemies.find((e) => e.hp > 0 && e.typeId === "boss_merchant") : null;
+  const merchBoss = !inNode ? state.enemies.find((e) => e.hp > 0 && (e.typeId === "boss_merchant" || e.typeId === "boss_gunsmith")) : null;
 
   if (hudHp) hudHp.classList.toggle("hidden", moveMineUp);
 
   if (bossEl) {
     bossEl.classList.toggle("hidden", !bossP);
+    bossEl.classList.toggle("pbh-teammate", Boolean(bossP && !moveMineUp));
+    document.documentElement.style.setProperty("--pbh-offset", bossP ? (getPlayerRepTitle(bossP) === "god." ? "78px" : "66px") : "12px");
     if (bossP) {
       const titleEl = document.getElementById("pbh-title");
       const fillEl = document.getElementById("pbh-fill");
@@ -626,7 +752,13 @@ function updateBossHpBar(viewedP) {
       const blkEl = document.getElementById("pbh-blk");
       const cls = CLASS_LIBRARY[bossP.classId || "goofball"] || CLASS_LIBRARY.goofball;
       const repTitle = getPlayerRepTitle(bossP);
-      if (titleEl) titleEl.textContent = `${bossP.name.toUpperCase()}, ${cls.name.toUpperCase()} • ${repTitle}`;
+      const isLiteralGod = repTitle === "god.";
+      bossEl.classList.toggle("pbh-literal-god", isLiteralGod);
+      if (titleEl) {
+        titleEl.textContent = isLiteralGod
+          ? "god."
+          : `${bossP.name.toUpperCase()}, ${cls.name.toUpperCase()} • ${repTitle}`;
+      }
       if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, (bossP.hp / Math.max(1, bossP.maxHp)) * 100))}%`;
       if (textEl) textEl.textContent = `${bossP.hp} / ${bossP.maxHp}`;
       if (blkEl) {
@@ -647,8 +779,14 @@ function updateBossHpBar(viewedP) {
       const eFill = document.getElementById("ebh-fill");
       const eText = document.getElementById("ebh-text");
       const eBlk = document.getElementById("ebh-blk");
-      const blueTag = merchBoss.gunBluePos > 0 ? " BLUE!" : "";
-      if (eTitle) eTitle.textContent = `THE COLES MERCHANT • LV ${merchBoss.level || 1} • GUN [${merchBoss.gunBullets || 0}/6${blueTag}] • ∞ AMMO`;
+      const isGs = merchBoss.typeId === "boss_gunsmith";
+      enemyBossEl.classList.toggle("ebh-gunsmith", isGs);
+      if (isGs) {
+        if (eTitle) eTitle.textContent = `THE GUNSMITH • LV ${merchBoss.level || 1} • MAG [${merchBoss.magNormal || 0}N/${merchBoss.magBlue || 0}B] • 2X ATK`;
+      } else {
+        const blueTag = merchBoss.gunBluePos > 0 ? " BLUE!" : "";
+        if (eTitle) eTitle.textContent = `THE COLES MERCHANT • LV ${merchBoss.level || 1} • GUN [${merchBoss.gunBullets || 0}/6${blueTag}] • ∞ AMMO`;
+      }
       if (eFill) eFill.style.width = `${Math.max(0, Math.min(100, (merchBoss.hp / Math.max(1, merchBoss.maxHp)) * 100))}%`;
       if (eText) eText.textContent = `${merchBoss.hp.toLocaleString()} / ${merchBoss.maxHp.toLocaleString()}`;
       if (eBlk) {
@@ -818,11 +956,23 @@ function recordRelicTrigger(relicId, p = null, reactChance = 0.45) {
   if (!state.waveMemory.relicsTriggered.includes(relicId)) {
     state.waveMemory.relicsTriggered.push(relicId);
   }
-  const lines = ENEMY_REACTIONS.relicComments[relicId];
-  if (!lines || Math.random() > reactChance) return;
+  if (Date.now() < dialogueLockUntil) return;
+  if (Math.random() > reactChance) return;
   const alive = livingEnemies().filter((e) => e.statuses.stunned <= 0);
   if (alive.length === 0) return;
   const speaker = pickNextSpeaker(alive);
+  const bq = ENEMY_REACTIONS.bossRelicQuips;
+  let lines = null;
+  if (speaker.typeId === "boss_gunsmith" && bq && bq.boss_gunsmith) {
+    lines = bq.boss_gunsmith[relicId] || bq.boss_gunsmith.default;
+  } else if (speaker.typeId === "boss_merchant" && bq && bq.boss_merchant) {
+    lines = bq.boss_merchant[relicId] || bq.boss_merchant.default;
+  } else if (speaker.rank === "boss" && bq && bq.genericBoss) {
+    lines = bq.genericBoss;
+  } else {
+    lines = ENEMY_REACTIONS.relicComments[relicId];
+  }
+  if (!lines) return;
   setEnemyDialog(speaker, lines, true, getDialogueCtx(p || displayedPlayer(), speaker), true);
 }
 
@@ -980,10 +1130,13 @@ function getDialogueCtx(p, enemy = null, extra = {}) {
   const lastShop = rmem.shopNotes && rmem.shopNotes.length > 0 ? rmem.shopNotes[rmem.shopNotes.length - 1] : "shopped at coles";
   const lastCamp = rmem.campfireNotes && rmem.campfireNotes.length > 0 ? rmem.campfireNotes[rmem.campfireNotes.length - 1] : "rested at a campfire";
 
+  const repTitleCtx = getPlayerRepTitle(pl);
+  const isLitGodCtx = repTitleCtx === "god.";
+
   return {
-    player: names.player,
+    player: isLitGodCtx ? "god." : names.player,
     ally: names.ally,
-    rep: getPlayerRepTitle(pl),
+    rep: repTitleCtx,
     totalKills: rep.kills || 0,
     slapKills: rep.slapKills || 0,
     b: pl ? pl.gunBullets || 0 : 0,
@@ -996,9 +1149,25 @@ function getDialogueCtx(p, enemy = null, extra = {}) {
     bux: pl ? pl.bux || 0 : 0,
     n: names.totalCount,
     wave: state.wave || 1,
+    stage: actInfo.act || 1,
+    risk: state.nodeRisk || "normal",
     actName: actInfo.name || "2AM CARPARK",
     vc: enemy ? getEnemyVariants(enemy).length : 0,
     ehp: enemy ? enemy.hp : 0,
+    ehpStr: enemy ? fmtBigNum(enemy.hp) : "0",
+    emaxHpStr: enemy ? fmtBigNum(enemy.maxHp) : "0",
+    buxStr: pl ? fmtBigNum(pl.bux || 0) : "0",
+    target: enemy && ENEMY_TYPES[enemy.typeId] ? ENEMY_TYPES[enemy.typeId].name : "bro",
+    gunCount: pl && Array.isArray(pl.guns) ? pl.guns.length : (pl && pl.hasGun ? 1 : 0),
+    hasMag: Boolean(pl && Array.isArray(pl.guns) && pl.guns.some((g) => g.hasMag)),
+    hasGrip: Boolean(pl && Array.isArray(pl.guns) && pl.guns.some((g) => g.grip)),
+    magNorm: pl && Array.isArray(pl.guns) && pl.guns.find((g) => g.hasMag) ? pl.guns.find((g) => g.hasMag).magNormal : 0,
+    magBlue: pl && Array.isArray(pl.guns) && pl.guns.find((g) => g.hasMag) ? pl.guns.find((g) => g.hasMag).magBlue : 0,
+    magTotal: pl && Array.isArray(pl.guns) && pl.guns.find((g) => g.hasMag) ? (pl.guns.find((g) => g.hasMag).magNormal + pl.guns.find((g) => g.hasMag).magBlue) : 0,
+    blueCount: pl && Array.isArray(pl.guns) ? pl.guns.reduce((s, g) => s + (g.hasMag ? g.magBlue : (g.bluePositions || []).length), 0) : 0,
+    threat: typeof getPartyThreatBonus === "function" ? getPartyThreatBonus() : 0,
+    grudgePct: pl && typeof getPlayerMerchantGrudge === "function" ? Math.min(150, getPlayerMerchantGrudge(pl) * 25) : 0,
+    gunsmithVisits: pl ? (pl.gunsmithVisits || 0) : 0,
     eblk: enemy ? enemy.block : 0,
     epsn: enemy && enemy.statuses ? enemy.statuses.poisoned : 0,
     eatk: enemy && enemy.statuses ? enemy.statuses.annoyedAtk : 0,
@@ -1078,8 +1247,13 @@ function setEnemyDialog(enemy, candidates, updateDom = false, ctx = null, logToH
     };
     pushHistoryEntry(logEntry);
   }
+  if (typeof window.updateEnemyMood === "function") window.updateEnemyMood(enemy);
   if (updateDom) {
     broadcastEnemyDialogUpdate(enemy, logEntry);
+  }
+  if (logToHistory && !enemy._skipChime && typeof window.maybeAllyChimeIn === "function") {
+    const isPanic = /COOKED|DEAD|BLUE|JET|NUKE|VAPORIZED|SCARED|MERCY/i.test(chosen);
+    window.maybeAllyChimeIn(enemy, dCtx, isPanic);
   }
   return true;
 }
@@ -1119,7 +1293,7 @@ function tryTriggerEnemyBeef(force = false) {
   if (alive.length < 2) return false;
   const p = displayedPlayer();
   const mem = state.waveMemory || createWaveMemory();
-  if (!force && (hasMajorThreatInHand(p) || mem.alliesKilled > 0 || mem.maxSingleHit >= 20) && Math.random() < 0.72) {
+  if (!force && (hasMajorThreatInHand(p) || mem.alliesKilled > 0 || mem.maxSingleHit >= 20) && Math.random() < 0.45) {
     return false;
   }
 
@@ -1164,6 +1338,8 @@ function tryTriggerEnemyBeef(force = false) {
   const nameA = (ENEMY_TYPES[ea.typeId] && ENEMY_TYPES[ea.typeId].name) || ea.typeId;
   const nameB = (ENEMY_TYPES[eb.typeId] && ENEMY_TYPES[eb.typeId].name) || eb.typeId;
 
+  ea.beefTargetUid = eb.uid;
+  eb.beefTargetUid = ea.uid;
   ea._lastDialog = { kind: "beef", other: nameB, otherUid: eb.uid, ts: Date.now() };
   eb._lastDialog = { kind: "beef", other: nameA, otherUid: ea.uid, ts: Date.now() };
 
@@ -1192,6 +1368,23 @@ function tryTriggerEnemyBeef(force = false) {
 
 function pickWeightedTopicForEnemy(enemy, p, claimedTopics = null) {
   if (!enemy || !p || !p.hand) return null;
+  if (enemy.typeId === "boss_gunsmith") {
+    const rep = state.reputation || createReputation();
+    if ((rep.merchantKills || 0) >= 1 && ENEMY_REACTIONS.gunsmithSpecial && Math.random() < 0.35) {
+      return ENEMY_REACTIONS.gunsmithSpecial.killedMerchant;
+    }
+    if (ENEMY_REACTIONS.bossAmbient && ENEMY_REACTIONS.bossAmbient.boss_gunsmith) {
+      return ENEMY_REACTIONS.bossAmbient.boss_gunsmith;
+    }
+  }
+  if (enemy.typeId === "boss_merchant") {
+    if (ENEMY_REACTIONS.bossAmbient && ENEMY_REACTIONS.bossAmbient.boss_merchant) {
+      return ENEMY_REACTIONS.bossAmbient.boss_merchant;
+    }
+  }
+  if (enemy.rank === "boss" && ENEMY_REACTIONS.bossAmbient && ENEMY_REACTIONS.bossAmbient[enemy.typeId] && Math.random() < 0.6) {
+    return ENEMY_REACTIONS.bossAmbient[enemy.typeId];
+  }
   const bias = ENEMY_CARD_BIAS[enemy.typeId] || [];
   const dm = inspectPlayerDeckMeta(p);
   const mem = state.waveMemory || createWaveMemory();
@@ -1206,10 +1399,28 @@ function pickWeightedTopicForEnemy(enemy, p, claimedTopics = null) {
     options.push({ key, lines, weight: w });
   };
 
-  if ((rep.merchantKills || 0) >= 1 && REPUTATION_REACTIONS.merchantSlayer) pushOpt("rep_merchslayer", REPUTATION_REACTIONS.merchantSlayer, 11.4);
-  if (isPlayerBossBarEligible(p)) pushOpt("rep_bosshp", REPUTATION_REACTIONS.bossHp, 11.2);
+  const isAnyBoss = enemy.rank === "boss" || enemy.typeId === "boss_merchant" || enemy.typeId === "boss_gunsmith";
+  const bRep = ENEMY_REACTIONS.bossRepComments || {};
+  const curRepTitle = getPlayerRepTitle(p);
+  if (curRepTitle === "god.") {
+    const gPool = typeof window.pickLiteralGodPool === "function" ? window.pickLiteralGodPool(p, enemy, REPUTATION_REACTIONS.literalGod) : REPUTATION_REACTIONS.literalGod;
+    const isSuperOrGod = enemy.typeId === "boss_god" || enemy.typeId === "boss_merchant" || enemy.typeId === "boss_gunsmith";
+    if (!isSuperOrGod && gPool) return gPool;
+    if (gPool) pushOpt("rep_litgod", gPool, 22.0);
+  }
+  if (!isAnyBoss) {
+    if ((rep.godKills || 0) >= 1 && (rep.satanKills || 0) >= 1 && REPUTATION_REACTIONS.usurper) pushOpt("rep_usurper", REPUTATION_REACTIONS.usurper, 13.5);
+    else if ((rep.godKills || 0) >= 1 && REPUTATION_REACTIONS.godSlayer) pushOpt("rep_godslayer", REPUTATION_REACTIONS.godSlayer, 13.0);
+    else if ((rep.satanKills || 0) >= 1 && REPUTATION_REACTIONS.satanSlayer) pushOpt("rep_satanslayer", REPUTATION_REACTIONS.satanSlayer, 12.5);
+    if ((state.wave || 1) >= 100 && REPUTATION_REACTIONS.absurdWave) pushOpt("rep_abswave", REPUTATION_REACTIONS.absurdWave, 11.0);
+    if ((rep.gunsmithKills || 0) >= 1 && REPUTATION_REACTIONS.gunsmithSlayer) pushOpt("rep_gsslayer", REPUTATION_REACTIONS.gunsmithSlayer, 12.2);
+    if ((rep.merchantKills || 0) >= 1 && REPUTATION_REACTIONS.merchantSlayer) pushOpt("rep_merchslayer", REPUTATION_REACTIONS.merchantSlayer, 11.4);
+    if (isPlayerBossBarEligible(p)) pushOpt("rep_bosshp", REPUTATION_REACTIONS.bossHp, 11.2);
+  } else if (enemy.typeId !== "boss_merchant" && enemy.typeId !== "boss_gunsmith") {
+    if ((rep.merchantKills || 0) >= 1 && bRep.merchantSlayer) pushOpt("rep_merchslayer", bRep.merchantSlayer, 9.0);
+  }
   if ((state.wave || 1) >= 22 && REPUTATION_REACTIONS.endlessLegend) pushOpt("rep_endless", REPUTATION_REACTIONS.endlessLegend, 9.4);
-  if ((rep.bossesKilled || 0) >= 1) pushOpt("rep_bossslayer", REPUTATION_REACTIONS.bossSlayer, 9.2);
+  if ((rep.bossesKilled || 0) >= 1) pushOpt("rep_bossslayer", isAnyBoss ? (bRep.bossSlayer || REPUTATION_REACTIONS.bossSlayer) : REPUTATION_REACTIONS.bossSlayer, isAnyBoss ? 5.5 : 9.2);
   if ((rep.slapKills || 0) >= 3 && REPUTATION_REACTIONS.slapMaster) pushOpt("rep_slap", REPUTATION_REACTIONS.slapMaster, 8.8);
   if (rep.nukeKills >= 4) pushOpt("rep_warcrim", REPUTATION_REACTIONS.warCriminal, 9.6);
   else if (rep.kills >= 8) pushOpt("rep_killer", REPUTATION_REACTIONS.serialKiller, 8.6);
@@ -1284,8 +1495,14 @@ function pickWeightedTopicForEnemy(enemy, p, claimedTopics = null) {
     }
   }
   if (ENEMY_REACTIONS.actComments && typeof getActInfo === "function") {
-    const actNum = Math.min(4, Math.max(1, getActInfo(state.wave || 1).act));
-    pushOpt("act_" + actNum, ENEMY_REACTIONS.actComments["act" + actNum], 4.2);
+    const ai = getActInfo(state.wave || 1);
+    const slot = ai.stageSlot || (((Math.max(1, ai.act) - 1) % 5) + 1);
+    const key = ai.loop >= 3 && ENEMY_REACTIONS.actComments.act7
+      ? (Math.random() < 0.65 ? "act7" : "act" + slot)
+      : ai.loop === 2 && ENEMY_REACTIONS.actComments.act6
+      ? (Math.random() < 0.6 ? "act6" : "act" + slot)
+      : "act" + slot;
+    pushOpt("act_" + key, ENEMY_REACTIONS.actComments[key], 4.6);
   }
 
   if (dm.dupCount >= 3) pushOpt("meta_hoard", ENEMY_REACTIONS.deckMeta.hoardCard, 8.8);
@@ -1308,6 +1525,43 @@ function pickWeightedTopicForEnemy(enemy, p, claimedTopics = null) {
 
   if (p.classId && ENEMY_REACTIONS.classComments[p.classId]) {
     pushOpt("cls_" + p.classId, ENEMY_REACTIONS.classComments[p.classId], 3.8);
+  }
+  if (typeof window.getPowerTier === "function" && ENEMY_REACTIONS.powerGap) {
+    const tier = window.getPowerTier(p, enemy);
+    const pg = ENEMY_REACTIONS.powerGap;
+    if (tier === "god") {
+      pushOpt("pg_god", pg.godVsMortalByType[enemy.typeId] || pg.godVsMortal, 14.0);
+    } else if (tier === "doomed") {
+      pushOpt("pg_doomed", pg.mortalVsGod, 13.0);
+    } else if (tier === "underdog") {
+      pushOpt("pg_low", pg.pityingLowHp, 10.5);
+    }
+    if (p.hp === 1 && enemy.hp === 1) pushOpt("pg_1v1", pg.bothOneHp, 15.0);
+    if (p.block >= enemy.maxHp * 5 && p.block >= 25) pushOpt("pg_blk", pg.zeroDmgFortress, 10.2);
+    if (p.statuses && p.statuses.annoyedAtk >= 100) pushOpt("pg_annoy", pg.massiveAnnoyed, 11.5);
+    if ((p.bux || 0) >= 100000) pushOpt("pg_rich", pg.highCoinShock, 9.8);
+    if (Array.isArray(p.guns) && p.guns.some((g) => g.hasMag && (g.magNormal >= 50 || g.magBlue >= 10))) pushOpt("pg_magdev", pg.magDevAbuse, 11.0);
+    if (Array.isArray(p.guns) && p.guns.some((g) => g.hasMag && g.magNormal + g.magBlue === 0)) pushOpt("pg_magemp", pg.magEmpty, 9.2);
+  }
+  if (ENEMY_REACTIONS.newSystems) {
+    const ns = ENEMY_REACTIONS.newSystems;
+    if (Array.isArray(p.guns) && p.guns.length >= 2) pushOpt("ns_dual", ns.dualGuns, 8.8);
+    if (Array.isArray(p.guns) && p.guns.some((g) => g.hasMag)) {
+      const mg = p.guns.find((g) => g.hasMag);
+      pushOpt("ns_mag", (mg.magNormal + mg.magBlue) >= 20 ? ns.magHuge : ns.magGun, 8.6);
+    }
+    if (Array.isArray(p.guns) && p.guns.some((g) => (g.hasMag ? g.magBlue >= 2 : (g.bluePositions || []).length >= 2))) {
+      pushOpt("ns_2blue", ns.doubleBlue, 9.4);
+    }
+    if ((p.gunsmithVisits || 0) > 0) pushOpt("ns_smith", ns.gunsmithScars, 5.2);
+    if (state.merchantDefeated && enemy.typeId !== "boss_merchant") pushOpt("ns_looted", ns.lootedShop, 8.5);
+    if (!state.merchantDefeated && enemy.typeId !== "boss_merchant" && typeof getPlayerMerchantGrudge === "function" && getPlayerMerchantGrudge(p) > 0) {
+      pushOpt("ns_grudge", ns.merchantGrudge, 7.0);
+    }
+    if (state.nodeRisk === "hard") pushOpt("ns_hard", ns.hardRoute, 6.4);
+    else if (state.nodeRisk === "easy") pushOpt("ns_easy", ns.easyRoute, 5.4);
+    if (typeof getPartyThreatBonus === "function" && getPartyThreatBonus() >= 6) pushOpt("ns_threat", ns.highThreat, 6.8);
+    if (state.wave >= 25) pushOpt("ns_stage", ns.highStage, 6.2);
   }
 
   const seenCardIds = new Set();
@@ -1359,7 +1613,12 @@ function onHoverThrowGunReaction(fromRemote = false) {
   lastThrowGunHoverTs = now;
   const speaker = pickNextSpeaker(alive);
   speaker._lastDialog = { kind: "throwGunTaunt", ts: now };
-  setEnemyDialog(speaker, ENEMY_REACTIONS.throwGunHover, true, getDialogueCtx(displayedPlayer(), speaker), false);
+  const dp = displayedPlayer();
+  const tgPool =
+    dp && isLiteralGodPlayer(dp) && typeof window.pickLiteralGodPool === "function"
+      ? window.pickLiteralGodPool(dp, speaker, ENEMY_REACTIONS.literalGodMoments.throwGun || ENEMY_REACTIONS.throwGunHover)
+      : ENEMY_REACTIONS.throwGunHover;
+  setEnemyDialog(speaker, tgPool, true, getDialogueCtx(dp, speaker), false);
 }
 
 function onHoverEndTurnReaction(fromRemote = false) {
@@ -1377,7 +1636,12 @@ function onHoverEndTurnReaction(fromRemote = false) {
   lastEndTurnHoverTs = now;
   const speaker = pickNextSpeaker(alive);
   speaker._lastDialog = { kind: "endTurnTaunt", ts: now };
-  setEnemyDialog(speaker, ENEMY_REACTIONS.endTurnHover, true, getDialogueCtx(displayedPlayer(), speaker), false);
+  const dp = displayedPlayer();
+  const etPool =
+    dp && isLiteralGodPlayer(dp) && typeof window.pickLiteralGodPool === "function"
+      ? window.pickLiteralGodPool(dp, speaker, ENEMY_REACTIONS.literalGodMoments.endTurn || ENEMY_REACTIONS.endTurnHover)
+      : ENEMY_REACTIONS.endTurnHover;
+  setEnemyDialog(speaker, etPool, true, getDialogueCtx(dp, speaker), false);
 }
 
 function ensureAmbientDialogTimer() {
@@ -1404,6 +1668,7 @@ function ensureAmbientDialogTimer() {
       state.modalMode ||
       state.pendingPath ||
       state.pendingShop ||
+      state.pendingGunsmith ||
       state.pendingCampfire ||
       state.pendingEvent ||
       state.pendingClassPick ||
@@ -1417,13 +1682,27 @@ function ensureAmbientDialogTimer() {
     if (typeof isDevModalOpen === "function" && isDevModalOpen()) return;
     if (Math.random() > 0.78) return;
 
-    if (Math.random() < 0.22 && tryTriggerEnemyBeef(false)) return;
+    const pAmb = displayedPlayer();
+    const ambGod = isLiteralGodPlayer(pAmb);
+    if (!ambGod && Math.random() < 0.42 && tryTriggerEnemyBeef(false)) return;
 
     const candidates = livingEnemies().filter((e) => e.statuses.stunned <= 0);
     if (candidates.length === 0) return;
     const enemy = pickNextSpeaker(candidates);
-    const p = displayedPlayer();
+    const p = pAmb;
     const ctx = getDialogueCtx(p, enemy);
+    if (ambGod) {
+      const gIntro = (ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.intro) || REPUTATION_REACTIONS.literalGod;
+      if (window.GOOF_GRAMMAR && enemy.typeId !== "boss_god" && enemy.typeId !== "boss_merchant" && enemy.typeId !== "boss_gunsmith" && Math.random() < 0.22) {
+        setEnemyRawDialog(enemy, window.GOOF_GRAMMAR.build("existential", "god", ctx), true, true, ctx);
+        return;
+      }
+      const gPool = typeof window.pickLiteralGodPool === "function" ? window.pickLiteralGodPool(pAmb, enemy, gIntro) : gIntro;
+      if (gPool) {
+        setEnemyDialog(enemy, gPool, true, ctx, true);
+        return;
+      }
+    }
     const mem = state.waveMemory || createWaveMemory();
     const roll = Math.random();
 
@@ -1496,6 +1775,20 @@ function ensureAmbientDialogTimer() {
       if (sit.length > 0 && setEnemyDialog(enemy, sit, true, ctx, true)) return;
     }
 
+    if (
+      window.GOOF_GRAMMAR &&
+      enemy.typeId !== "boss_merchant" &&
+      enemy.typeId !== "boss_gunsmith" &&
+      Math.random() < 0.28
+    ) {
+      const tier = typeof window.getPowerTier === "function" ? window.getPowerTier(p, enemy) : "even";
+      const mood = typeof window.updateEnemyMood === "function" ? window.updateEnemyMood(enemy) : "cocky";
+      const synth = window.GOOF_GRAMMAR.build(mood, tier, ctx);
+      if (synth) {
+        setEnemyRawDialog(enemy, synth, true, true, ctx);
+        return;
+      }
+    }
     const tmpl = ENEMY_TYPES[enemy.typeId];
     const pool = Math.random() < 0.28 ? ENEMY_REACTIONS.fourthWall : (tmpl ? tmpl.introLines : ENEMY_REACTIONS.fourthWall);
     setEnemyDialog(enemy, pool, true, ctx, true);
@@ -1509,15 +1802,47 @@ function applyEnvironmentalIntro() {
   if (aliveE.length === 0 || aliveP.length === 0) return;
 
   const p0 = aliveP[0];
-  const beefTriggered = !hasMajorThreatInHand(p0) && Math.random() < 0.28 ? tryTriggerEnemyBeef(false) : false;
+  const p0IsGod = isLiteralGodPlayer(p0);
+  const beefTriggered = !p0IsGod && !hasMajorThreatInHand(p0) && Math.random() < 0.28 ? tryTriggerEnemyBeef(false) : false;
 
   const claimedTopics = new Set();
   aliveE.forEach((enemy, i) => {
     if (beefTriggered && i < 2) return;
     const p = aliveP[i % aliveP.length];
     const ctx = getDialogueCtx(p, enemy);
+    if (isLiteralGodPlayer(p)) {
+      const gIntro = (ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.intro) || REPUTATION_REACTIONS.literalGod;
+      const gPool = typeof window.pickLiteralGodPool === "function" ? window.pickLiteralGodPool(p, enemy, gIntro) : gIntro;
+      if (gPool) {
+        setEnemyDialog(enemy, gPool, false, ctx, true);
+        return;
+      }
+    }
+    if (enemy.typeId === "boss_gunsmith") {
+      const rep = state.reputation || createReputation();
+      const gsPool = (state.gunsmithRevived || 0) > 0 && ENEMY_REACTIONS.blackMagic
+        ? ENEMY_REACTIONS.blackMagic.gunsmithRevived
+        : (rep.merchantKills || 0) >= 1 && ENEMY_REACTIONS.gunsmithSpecial && Math.random() < 0.45
+        ? ENEMY_REACTIONS.gunsmithSpecial.killedMerchant
+        : ((ENEMY_REACTIONS.gunsmithSpecial && ENEMY_REACTIONS.gunsmithSpecial.intro) || ENEMY_TYPES.boss_gunsmith.introLines);
+      setEnemyDialog(enemy, gsPool, false, ctx, true);
+      return;
+    }
     if (enemy.typeId === "boss_merchant") {
-      setEnemyDialog(enemy, ENEMY_TYPES.boss_merchant.introLines, false, ctx, true);
+      const mPool = (state.merchantRevived || 0) > 0 && ENEMY_REACTIONS.blackMagic
+        ? ENEMY_REACTIONS.blackMagic.merchantRevived
+        : ENEMY_TYPES.boss_merchant.introLines;
+      setEnemyDialog(enemy, mPool, false, ctx, true);
+      return;
+    }
+    if (i === 0 && ((state.merchantRevived || 0) > 0 || (state.gunsmithRevived || 0) > 0) && ENEMY_REACTIONS.blackMagic && Math.random() < 0.45) {
+      if (setEnemyDialog(enemy, ENEMY_REACTIONS.blackMagic.witnessRevive, false, ctx, true)) return;
+    }
+    if (i === 0 && state.stageAnomaly && state.stageAnomaly !== "none" && ENEMY_REACTIONS.anomalyComments && ENEMY_REACTIONS.anomalyComments[state.stageAnomaly] && Math.random() < 0.4) {
+      if (setEnemyDialog(enemy, ENEMY_REACTIONS.anomalyComments[state.stageAnomaly], false, ctx, true)) return;
+    }
+    if (enemy.rank === "boss" && ENEMY_REACTIONS.bossAmbient && ENEMY_REACTIONS.bossAmbient[enemy.typeId]) {
+      setEnemyDialog(enemy, ENEMY_TYPES[enemy.typeId].introLines, false, ctx, true);
       return;
     }
     if (i === 0 && ctx.n >= 3 && Math.random() < 0.55) {
@@ -1545,6 +1870,11 @@ function maybeEnemyNoticeHand(p) {
   const claimed = new Set();
   const speaker = pickNextSpeaker(aliveE);
   const ctx = getDialogueCtx(p, speaker);
+  if (isLiteralGodPlayer(p) && typeof window.pickLiteralGodPool === "function") {
+    const gIntro = (ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.intro) || REPUTATION_REACTIONS.literalGod;
+    setEnemyDialog(speaker, window.pickLiteralGodPool(p, speaker, gIntro), false, ctx, true);
+    return;
+  }
   const lines = pickWeightedTopicForEnemy(speaker, p, claimed);
   if (lines && Math.random() < 0.68) {
     setEnemyDialog(speaker, lines, false, ctx, true);
@@ -1574,6 +1904,15 @@ function onHoverEnemyReaction(enemyIdx, actorIdx = null) {
   if (enemy.statuses.stunned > 0) {
     setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.stunned, true, ctx, false);
     return;
+  }
+  if (actor && isLiteralGodPlayer(actor)) {
+    const gHov = (ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.enemyHover) || REPUTATION_REACTIONS.literalGod;
+    const isSuperOrGod = enemy.typeId === "boss_god" || enemy.typeId === "boss_merchant" || enemy.typeId === "boss_gunsmith";
+    const gPool = typeof window.pickLiteralGodPool === "function" ? window.pickLiteralGodPool(actor, enemy, gHov) : gHov;
+    if (gPool && (!isSuperOrGod || Math.random() < 0.85)) {
+      setEnemyDialog(enemy, gPool, true, ctx, false);
+      return;
+    }
   }
   if (enemy.hp === 1 && ENEMY_REACTIONS.enemyHover.oneHp) {
     setEnemyDialog(enemy, ENEMY_REACTIONS.enemyHover.oneHp, true, ctx, false);
@@ -1647,6 +1986,15 @@ function onHoverCardReaction(cardObj, p, fromRemote = false, preferredTargetIdx 
     return;
   }
 
+  if (isLiteralGodPlayer(p) && ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.cardHover) {
+    lastCardHoverReactTs = now;
+    lastCardHoverUid = cardObj.uid;
+    const spk = pickNextSpeaker(alive);
+    const gPool = typeof window.pickLiteralGodPool === "function" ? window.pickLiteralGodPool(p, spk, ENEMY_REACTIONS.literalGodMoments.cardHover) : ENEMY_REACTIONS.literalGodMoments.cardHover;
+    setEnemyDialog(spk, gPool, true, getDialogueCtx(p, spk, { lastCard: def ? def.name : cardObj.id }), false);
+    return;
+  }
+
   const isMassiveAoe =
     Boolean(def && def.aoe) || (cardObj.id === "gun" && p.gunBluePos > 0 && p.gunBullets > 0);
 
@@ -1712,21 +2060,33 @@ function onHoverCardReaction(cardObj, p, fromRemote = false, preferredTargetIdx 
   const targeted = getTargetEnemy(preferredTargetIdx);
   const isSingleTargetHover = Boolean(
     targeted && targeted.hp > 0 && targeted.statuses.stunned <= 0 &&
-    ["slap", "punch", "stick", "stone", "baton", "brick", "crowbar", "matchstick", "slipper", "pocket_lint", "taser", "poison", "biohazard", "curse_of_ra", "onion", "oilrina", "bald", "bribe", "polycule", "fake_bill", "snatch", "gun"].includes(cardObj.id)
+    ["slap", "punch", "stick", "stone", "baton", "brick", "crowbar", "matchstick", "slipper", "pocket_lint", "taser", "poison", "biohazard", "curse_of_ra", "onion", "oilrina", "bald", "bribe", "polycule", "fake_bill", "snatch", "gun", "pitchfork", "hellfire_pepper", "smite"].includes(cardObj.id)
   );
   const biasedPool = alive.filter((e) => (ENEMY_CARD_BIAS[e.typeId] || []).includes(cardObj.id) || ENEMY_REACTIONS.enemySpecificCard[e.typeId]?.[cardObj.id]);
   const speaker = isSingleTargetHover
     ? targeted
     : pickNextSpeaker(biasedPool.length > 0 && Math.random() < 0.65 ? biasedPool : alive);
   const hoverKey = getKeyFor(speaker);
-  const lines =
-    ENEMY_REACTIONS.enemySpecificCard[speaker.typeId]?.[cardObj.id] ||
-    ENEMY_REACTIONS.cardHover[hoverKey] ||
-    ENEMY_REACTIONS.bigHand[hoverKey];
+  const lvl = cardObj.level || 1;
+  const estDmg = def && def.damage ? previewAtk(p, def.damage * lvl, speaker, false).val : 0;
+  const extraCtx = {
+    lastCard: def ? def.name : cardObj.id,
+    tapedPlus: fmtBigNum(Math.max(0, lvl - 1)),
+    dmgStr: fmtBigNum(estDmg)
+  };
+  let lines = null;
+  if (lvl >= 3 && def && def.damage && ENEMY_REACTIONS.tapedCard) {
+    lines = estDmg >= 1000 ? ENEMY_REACTIONS.tapedCard.cosmic : estDmg >= 40 ? ENEMY_REACTIONS.tapedCard.crazy : ENEMY_REACTIONS.tapedCard.mild;
+  } else {
+    lines =
+      ENEMY_REACTIONS.enemySpecificCard[speaker.typeId]?.[cardObj.id] ||
+      ENEMY_REACTIONS.cardHover[hoverKey] ||
+      ENEMY_REACTIONS.bigHand[hoverKey];
+  }
   if (!lines) return;
 
   tagHoverContext(speaker, hoverKey);
-  setEnemyDialog(speaker, lines, true, getDialogueCtx(p, speaker), false);
+  setEnemyDialog(speaker, lines, true, getDialogueCtx(p, speaker, extraCtx), false);
 }
 
 function tryDialogueFollowUp(speaker, p, cardId, info = {}) {
@@ -1781,6 +2141,14 @@ function tryDialogueFollowUp(speaker, p, cardId, info = {}) {
       speaker._lastDialog = null;
       return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterBeef, false, getDialogueCtx(p, speaker, { other: prev.other }), true);
     }
+    if (prev.kind === "playerTaunt" && EXTRA_DIALOGUE.followUp.afterPlayerTauntHit) {
+      speaker._lastDialog = null;
+      return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterPlayerTauntHit, false, getDialogueCtx(p, speaker), true);
+    }
+    if (prev.kind === "whiff" && EXTRA_DIALOGUE.followUp.afterWhiffTaunt) {
+      speaker._lastDialog = null;
+      return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterWhiffTaunt, false, getDialogueCtx(p, speaker), true);
+    }
     if (prev.kind === "taunt" && Math.random() < 0.65) {
       speaker._lastDialog = null;
       return setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterTaunt, false, getDialogueCtx(p, speaker), true);
@@ -1815,7 +2183,7 @@ function reactEnemiesToCard(cardId, p = null, preferredTarget = null, info = {})
     preferredTarget &&
       preferredTarget.hp > 0 &&
       !(def && def.aoe) &&
-      ["slap", "punch", "stick", "stone", "baton", "brick", "crowbar", "matchstick", "slipper", "pocket_lint", "taser", "poison", "biohazard", "curse_of_ra", "onion", "oilrina", "bald", "bribe", "polycule", "fake_bill", "snatch"].includes(cardId)
+      ["slap", "punch", "stick", "stone", "baton", "brick", "crowbar", "matchstick", "slipper", "pocket_lint", "taser", "poison", "biohazard", "curse_of_ra", "onion", "oilrina", "bald", "bribe", "polycule", "fake_bill", "snatch", "pitchfork", "hellfire_pepper", "smite"].includes(cardId)
   );
 
   if (isSingleTarget && preferredTarget) {
@@ -1904,15 +2272,54 @@ function reactEnemiesToCard(cardId, p = null, preferredTarget = null, info = {})
     return;
   }
 
+  const dealtVal = info.dealt || 0;
+  const cardPlus = info.cardLevel ? info.cardLevel - 1 : 0;
+  const enrichedCtx = {
+    ...ctx,
+    tapedPlus: fmtBigNum(Math.max(0, cardPlus)),
+    dmgStr: fmtBigNum(dealtVal)
+  };
+  const isSuperBoss = speaker.typeId === "boss_gunsmith" || speaker.typeId === "boss_merchant";
+  if (cardPlus >= 2 && dealtVal >= 20 && (!isSuperBoss || dealtVal >= speaker.maxHp * 0.1) && ENEMY_REACTIONS.tapedCard) {
+    const tPool = dealtVal >= 1000 ? ENEMY_REACTIONS.tapedCard.cosmic : dealtVal >= 45 ? ENEMY_REACTIONS.tapedCard.crazy : ENEMY_REACTIONS.tapedCard.mild;
+    setEnemyDialog(speaker, tPool, false, enrichedCtx, true);
+    return;
+  }
+
+  if (isLiteralGodPlayer(p) && ENEMY_REACTIONS.literalGodMoments) {
+    const isSuperOrGod = speaker.typeId === "boss_god" || speaker.typeId === "boss_merchant" || speaker.typeId === "boss_gunsmith";
+    if (!isSuperOrGod) {
+      const gFallback = dealtVal >= 500 && ENEMY_REACTIONS.literalGodMoments.opCard ? ENEMY_REACTIONS.literalGodMoments.opCard : ENEMY_REACTIONS.literalGodMoments.cardPlayed;
+      const gPool = dealtVal >= 500 ? gFallback : (typeof window.pickLiteralGodPool === "function" ? window.pickLiteralGodPool(p, speaker, gFallback) : gFallback);
+      if (gPool) {
+        setEnemyDialog(speaker, gPool, false, enrichedCtx, true);
+        return;
+      }
+    } else if (ENEMY_REACTIONS.literalGodByType && ENEMY_REACTIONS.literalGodByType[speaker.typeId] && Math.random() < 0.35) {
+      setEnemyDialog(speaker, ENEMY_REACTIONS.literalGodByType[speaker.typeId], false, enrichedCtx, true);
+      return;
+    }
+  }
+
   const specific = ENEMY_REACTIONS.enemySpecificCard[speaker.typeId]?.[cardId];
   if (specific) {
-    setEnemyDialog(speaker, specific, false, ctx, true);
+    setEnemyDialog(speaker, specific, false, enrichedCtx, true);
+    return;
+  }
+
+  if (
+    (speaker.typeId === "boss_gunsmith" || speaker.typeId === "boss_merchant") &&
+    dealtVal < speaker.maxHp * 0.25 &&
+    ENEMY_REACTIONS.bossCardFallback &&
+    ENEMY_REACTIONS.bossCardFallback[speaker.typeId]
+  ) {
+    setEnemyDialog(speaker, ENEMY_REACTIONS.bossCardFallback[speaker.typeId], false, enrichedCtx, true);
     return;
   }
 
   const lines = ENEMY_REACTIONS.cardPlayed[cardId];
   if (!lines) return;
-  setEnemyDialog(speaker, lines, false, ctx, true);
+  setEnemyDialog(speaker, lines, false, enrichedCtx, true);
 }
 
 function reactEnemiesToAllyDeath(deadEnemy, killMethod = "normal") {
@@ -1945,7 +2352,19 @@ function reactEnemiesToAllyDeath(deadEnemy, killMethod = "normal") {
       setEnemyDialog(speaker, EXTRA_DIALOGUE.followUp.afterBeefKill, false, ctx, true);
       return;
     }
-    if (wasSlapKill && ENEMY_REACTIONS.slapKillWitness) {
+    if (
+      ap &&
+      isLiteralGodPlayer(ap) &&
+      speaker.typeId !== "boss_god" &&
+      speaker.typeId !== "boss_merchant" &&
+      speaker.typeId !== "boss_gunsmith" &&
+      ENEMY_REACTIONS.literalGodMoments &&
+      ENEMY_REACTIONS.literalGodMoments.allyDied
+    ) {
+      setEnemyDialog(speaker, ENEMY_REACTIONS.literalGodMoments.allyDied, false, ctx, true);
+    } else if (deadEnemy.isSummoned && speaker.rank === "boss" && ENEMY_REACTIONS.newSystems && ENEMY_REACTIONS.newSystems.minionDied) {
+      setEnemyDialog(speaker, ENEMY_REACTIONS.newSystems.minionDied, false, ctx, true);
+    } else if (wasSlapKill && ENEMY_REACTIONS.slapKillWitness) {
       setEnemyDialog(speaker, ENEMY_REACTIONS.slapKillWitness, false, ctx, true);
     } else if (killMethod === "shot") {
       const bAfter = ap ? ap.gunBullets : 0;
@@ -1973,13 +2392,13 @@ function showFloatingCardTip(anchorEl, cardObj, playerRef, isUpgradePreview = fa
     const nowDesc = getCardDesc(cardObj, playerRef, true, true);
     const nextDesc = getCardDesc(nextCard, playerRef, true, true);
     els.floatingCardTip.innerHTML = `
-      <strong>${def.name}${plus} &rarr; +${lvl}</strong>
+      <strong>${escapeHtml(def.name)}${plus} &rarr; +${lvl}</strong>
       <div class="tip-upg-now"><span>Now:</span> ${nowDesc}</div>
       <div class="tip-upg-next"><span>After +1:</span> ${nextDesc}</div>
     `;
   } else {
     const descHtml = getCardDesc(cardObj, playerRef, true, true);
-    els.floatingCardTip.innerHTML = `<strong>${def.name}${plus}</strong><div>${descHtml}</div>`;
+    els.floatingCardTip.innerHTML = `<strong>${escapeHtml(def.name)}${plus}</strong><div>${descHtml}</div>`;
   }
 
   els.floatingCardTip.classList.remove("hidden");
@@ -2191,11 +2610,257 @@ function displayedPlayer() {
 function isMyTurn() {
   if (state.busy || state.gameOver || state.onTitleScreen) return false;
   if (net.mode === "solo") return true;
+  if ((state.isMerchantFight || state.isGunsmithFight) && Array.isArray(state.merchantParticipants) && !state.merchantParticipants.includes(net.myPlayerIdx)) return false;
   return state.activePlayerIdx === net.myPlayerIdx;
 }
 
 function livingPlayers() {
   return state.players.filter((p) => p.hp > 0 && !p.disconnected);
+}
+
+function isPlayerInFight(p) {
+  if (!p) return false;
+  if ((!state.isMerchantFight && !state.isGunsmithFight) || !Array.isArray(state.merchantParticipants)) return true;
+  const idx = state.players.indexOf(p);
+  return state.merchantParticipants.includes(idx);
+}
+
+function battlePlayers() {
+  const alive = livingPlayers();
+  if ((!state.isMerchantFight && !state.isGunsmithFight) || !Array.isArray(state.merchantParticipants)) return alive;
+  return alive.filter((p) => state.merchantParticipants.includes(state.players.indexOf(p)));
+}
+
+function initPlayerForBattle(p) {
+  p.block = 0;
+  p.fightMaxEnergyBonus = 0;
+  p.nextTurnEnergyPenalty = 0;
+  p.nextTurnEnergyBonus = 0;
+  p.energy = getEffectiveMaxEnergy(p);
+  p.usedSpeedloader = false;
+  p.snatchUsesThisFight = 0;
+  p.cardsPlayedThisTurn = 0;
+  p.tookUnblockedDmgThisFight = false;
+  p.hangoverPending = p.classId === "drunkard";
+  p.fightPowers = { bunningsSnag: 0, tinfoilHat: 0, pyramidScheme: 0 };
+  p.statuses = { stunned: 0, poisoned: 0, annoyed: 0, annoyedAtk: 0, embarrassed: 0 };
+  p.drawPile = shuffle(p.masterDeck.map((c) => makeCard(c.id, c.level)));
+  ensurePlayerGuns(p);
+  p.hand = [];
+  p.guns.forEach((g) => {
+    g.firedThisTurn = false;
+    g.usedSpeedloader = false;
+    p.hand.push(makeCard("gun", 1, { gunId: g.id }));
+    if (g.hasMag) p.hand.push(makeCard("gun_mag", 1, { gunId: g.id }));
+  });
+  if (p.hp > 0 && hasRelic(p, "onion_ring")) p.hand.push(makeCard("onion", 1));
+  if (p.hp > 0 && hasRelic(p, "air_superiority")) p.hand.push(makeCard("fighter_jet", 1));
+  if (p.hp > 0) drawCards(p, Math.max(0, getDrawTarget(p) - p.hand.length));
+}
+
+function applyMerchantJoin(playerIdx) {
+  if (!state.isMerchantFight && !state.isGunsmithFight) return;
+  const p = state.players[playerIdx];
+  if (!p || p.disconnected || p.hp <= 0) return;
+  if (!Array.isArray(state.merchantParticipants)) state.merchantParticipants = [];
+  if (state.merchantParticipants.includes(playerIdx)) return;
+  state.merchantParticipants.push(playerIdx);
+  if (state.merchantSpectators) delete state.merchantSpectators[playerIdx];
+  initPlayerForBattle(p);
+  state.enemies.forEach((e) => {
+    if (e.hp > 0) {
+      rollEnemyMoves(e);
+      const jLabel = isLiteralGodPlayer(p) ? "god." : p.name.toUpperCase();
+      setEnemyRawDialog(e, `OH, ${jLabel} WANTS SMOKE TOO?!`, false, true);
+    }
+  });
+  playSfx("reload");
+  showBanner(`${p.name.toUpperCase()} JOINED!`, "banner-bang");
+  log(`${p.name} jumped into the Merchant fight!`);
+  syncOnline();
+  render();
+}
+
+function applyMerchantSpectate(playerIdx) {
+  if (!state.isMerchantFight && !state.isGunsmithFight) return;
+  if (!state.merchantSpectators) state.merchantSpectators = {};
+  state.merchantSpectators[playerIdx] = true;
+  playSfx("card", false);
+  log(`${state.players[playerIdx] ? state.players[playerIdx].name : "player"} chose to spectate the Merchant fight.`);
+  syncOnline();
+  render();
+}
+
+function bumpMerchantGrudgeForParticipants() {
+  const isGs = Boolean(state.isGunsmithFight);
+  const store = isGs ? (state.gunsmithGrudge || (state.gunsmithGrudge = {})) : (state.merchantGrudge || (state.merchantGrudge = {}));
+  const parts = Array.isArray(state.merchantParticipants) ? state.merchantParticipants : [0];
+  parts.forEach((idx) => {
+    const pl = state.players[idx];
+    if (!pl) return;
+    const key = (pl.name || "").toLowerCase();
+    store[key] = (store[key] || 0) + 1;
+  });
+}
+
+function applyMerchantEscape(playerIdx, method) {
+  if ((!state.isMerchantFight && !state.isGunsmithFight) || state.busy) return;
+  const p = state.players[playerIdx];
+  const merch = state.enemies.find((e) => e.hp > 0 && (e.typeId === "boss_merchant" || e.typeId === "boss_gunsmith"));
+  if (!p || !merch) return;
+  const isGs = merch.typeId === "boss_gunsmith";
+  const eIdx = state.enemies.indexOf(merch);
+  const finishEscape = (note) => {
+    bumpMerchantGrudgeForParticipants();
+    state.isMerchantFight = false;
+    state.isGunsmithFight = false;
+    state.merchantParticipants = null;
+    state.merchantSpectators = {};
+    state.lastRelicEligible = null;
+    state.enemies = [];
+    state.busy = false;
+    playSfx("yeet");
+    showBanner(isGs ? "ESCAPED FORGE!" : "ESCAPED COLES!", "banner-click");
+    log(`${note} (${isGs ? "Gunsmith remembers - +50% ADDCOUNT next forge!" : "Merchant remembers - ADDCOUNT next shop!"})`);
+    openPathChoices();
+  };
+
+  if (method === "bribe") {
+    if (p.bux < 40) {
+      log(isGs ? "need 40 le coin to toss a distraction at the anvil!" : "need 40 le coin to toss a decoy receipt!");
+      return;
+    }
+    p.bux -= 40;
+    finishEscape(isGs ? `${p.name} threw 40 le coin at the anvil and bolted!` : `${p.name} threw 40 le coin at the register and bolted!`);
+  } else if (method === "smoke") {
+    const sIdx = p.hand.findIndex((c) => ["smoke_grenade", "flashbang", "fire_extinguisher"].includes(c.id));
+    if (sIdx === -1) {
+      log("need smoke grenade, flashbang, or fire extinguisher in hand!");
+      return;
+    }
+    const used = p.hand.splice(sIdx, 1)[0];
+    p.discardPile.push(used);
+    finishEscape(isGs ? `${p.name} popped ${CARD_LIBRARY[used.id].name} and slipped out the forge shutter!` : `${p.name} popped ${CARD_LIBRARY[used.id].name} and escaped through Aisle 3!`);
+  } else if (method === "talk") {
+    const chance = p.classId === "scammer" ? 0.7 : 0.4;
+    if (Math.random() < chance) {
+      finishEscape(isGs ? `${p.name} smooth-talked the Gunsmith and backed out of the forge!` : `${p.name} smooth-talked the Merchant and slipped out!`);
+    } else {
+      merch.statuses.annoyed += 1;
+      merch.statuses.annoyedAtk += 1;
+      rollEnemyMoves(merch);
+      setEnemyRawDialog(merch, isGs ? "NICE TRY, PAY THE FORGE TOLL!!" : "NICE TRY, NO REFUNDS!!", false, true);
+      playSfx("click");
+      spawnFloatText("FAILED! +ANNOYED", "fp-dmg", true, eIdx >= 0 ? { kind: "enemy", idx: eIdx } : null);
+      log(`${p.name} failed to smooth-talk ${isGs ? "the Gunsmith" : "the Merchant"} (+annoyed)!`);
+      syncOnline();
+      render();
+    }
+  } else {
+    const chance = merch.statuses.stunned > 0 || merch.statuses.oiled > 0 ? 1 : 0.55;
+    if (Math.random() < chance) {
+      finishEscape(isGs ? `${p.name} sprinted out the back-alley forge!` : `${p.name} sprinted out the automatic doors!`);
+    } else {
+      if (!hasRelic(p, "god_mode")) p.hp = Math.max(0, p.hp - 8);
+      playSfx("playerHurt");
+      triggerScreenFx("fx-hurt", "screen-shake");
+      spawnFloatText("-8 TRIPPED!", "fp-dmg", true, { kind: "player" });
+      log(isGs ? `${p.name} tripped over a hot anvil trying to run (-8 hp)!` : `${p.name} slipped on a wet-floor sign trying to run (-8 hp)!`);
+      if (p.hp <= 0) checkPlayersDead();
+      else {
+        syncOnline();
+        render();
+      }
+    }
+  }
+}
+
+function applyPlayerSay(playerIdx, mode, presetIdx = -1) {
+  const p = state.players[playerIdx];
+  const alive = livingEnemies();
+  if (!p || alive.length === 0) return;
+  const target = getTargetEnemy() || alive[0];
+  const others = alive.filter((e) => e !== target);
+  const other = others.length > 0 ? others[0] : null;
+  const targetName = (ENEMY_TYPES[target.typeId] && ENEMY_TYPES[target.typeId].name) || target.typeId;
+  const otherName = other ? ((ENEMY_TYPES[other.typeId] && ENEMY_TYPES[other.typeId].name) || other.typeId) : "that guy";
+  const dCtx = getDialogueCtx(p, target, { target: targetName, other: otherName, aName: targetName });
+  const presets = window.PLAYER_TAUNT_PRESETS || {};
+  const pickFrom = (arr) => {
+    if (!Array.isArray(arr) || arr.length === 0) return "square up {target}";
+    const i = typeof presetIdx === "number" && presetIdx >= 0 && presetIdx < arr.length ? presetIdx : Math.floor(Math.random() * arr.length);
+    return arr[i];
+  };
+
+  const pool = mode === "vsEnemy"
+    ? ((presets.vsEnemy && presets.vsEnemy[target.typeId]) || presets.roast || [])
+    : (presets[mode] || presets.roast || []);
+  const line = formatDialogueLine(pickFrom(pool), dCtx);
+  log(`"${line}"`, { kind: "player", actor: p.name });
+
+  if (mode === "beef" && other) {
+    target.beefTargetUid = other.uid;
+    other.beefTargetUid = target.uid;
+    target._lastDialog = { kind: "beef", other: otherName, otherUid: other.uid, ts: Date.now() };
+    other._lastDialog = { kind: "beef", other: targetName, otherUid: target.uid, ts: Date.now() };
+    setEnemyRawDialog(target, `HOLD ON ${otherName.toUpperCase()}, DID U SAY THAT?!`, true, true, dCtx);
+    const pLabel = isLiteralGodPlayer(p) ? "god." : p.name.toUpperCase();
+    setEnemyRawDialog(other, `WHO, ME?! ${targetName.toUpperCase()} STOP BELIEVING ${pLabel}!!`, true, true, dCtx);
+    playSfx("vine_boom");
+  } else if (mode === "roast" || mode === "vsEnemy" || mode === "mindgames") {
+    if (!target._tauntedThisWave && (mode === "roast" || mode === "vsEnemy")) {
+      target._tauntedThisWave = true;
+      target.statuses.annoyed += 1;
+      if (target.statuses.annoyedAtk === 0) target.statuses.annoyedAtk = 1;
+      rollEnemyMoves(target);
+    }
+    target._lastDialog = { kind: "playerTaunt", ts: Date.now() };
+    const pTier = typeof window.getPowerTier === "function" ? window.getPowerTier(p, target) : "even";
+    const isLitGod = getPlayerRepTitle(p) === "god.";
+    const tMood = target.typeId === "boss_gunsmith"
+      ? "gunsmithCocky"
+      : target.typeId === "boss_merchant"
+      ? "merchantCocky"
+      : isLitGod && ENEMY_REACTIONS.playerTauntReply && ENEMY_REACTIONS.playerTauntReply.literalGod
+      ? "literalGod"
+      : pTier === "god"
+      ? "existential"
+      : pTier === "doomed"
+      ? "pitying"
+      : mode === "mindgames"
+      ? "panicking"
+      : (typeof window.updateEnemyMood === "function" ? window.updateEnemyMood(target) : "salty");
+    const tPool = (ENEMY_REACTIONS.playerTauntReply && ENEMY_REACTIONS.playerTauntReply[tMood]) || ["WHO DO U THINK U ARE TALKING TO?!"];
+    setEnemyDialog(target, tPool, true, dCtx, true);
+    playSfx(mode === "mindgames" ? "click" : "honk");
+  } else {
+    target._lastDialog = { kind: "playerTaunt", ts: Date.now() };
+    const tMood = typeof window.updateEnemyMood === "function" ? window.updateEnemyMood(target) : "cocky";
+    const tPool = (ENEMY_REACTIONS.playerTauntReply && ENEMY_REACTIONS.playerTauntReply[tMood]) || ["talk less, play a card {player}!"];
+    setEnemyDialog(target, tPool, true, dCtx, true);
+    playSfx("card");
+  }
+  syncOnline();
+  render();
+}
+
+function endMerchantFightToMap(msg) {
+  state.players.forEach((pl, idx) => {
+    if (!pl.disconnected && pl.hp <= 0 && Array.isArray(state.merchantParticipants) && state.merchantParticipants.includes(idx)) {
+      pl.hp = Math.max(1, Math.ceil(pl.maxHp * 0.2));
+    }
+  });
+  state.isMerchantFight = false;
+  state.isGunsmithFight = false;
+  state.merchantParticipants = null;
+  state.merchantSpectators = {};
+  state.lastRelicEligible = null;
+  state.enemies = [];
+  state.busy = false;
+  playSfx("lose");
+  showBanner("CLEANUP COMPLETE!", "banner-click");
+  log(msg || "THE MERCHANT WIPED THE ATTACKERS AND LEFT!");
+  openPathChoices();
 }
 
 function activeConnectedPlayers() {
@@ -2247,7 +2912,7 @@ function showBanner(text, type, broadcast = true) {
 }
 
 function isImmuneToControl(p) {
-  return hasRelic(p, "rubber_gloves") || hasRelic(p, "god_mode") || Boolean(p && p.fightPowers && p.fightPowers.tinfoilHat > 0);
+  return hasRelic(p, "rubber_gloves") || hasRelic(p, "god_mode") || hasRelic(p, "smith_apron") || Boolean(p && p.fightPowers && p.fightPowers.tinfoilHat > 0);
 }
 
 function createPlayer(name) {
@@ -2266,6 +2931,7 @@ function createPlayer(name) {
     hasGun: true,
     gunBullets: 1,
     gunBluePos: 0,
+    guns: [createGun({ bullets: 1 })],
     gunFiredThisTurn: false,
     usedSpeedloader: false,
     snatchUsesThisFight: 0,
@@ -2311,6 +2977,10 @@ function rollEnemyLevel(fightNum, nodeType) {
   if (fightNum <= 2) base = 1;
   if (nodeType === "elite") base += 1;
   if (nodeType === "boss") base += 1;
+  if (nodeType !== "boss") {
+    if (state.nodeRisk === "easy") base -= 1;
+    else if (state.nodeRisk === "hard") base += 1;
+  }
   base += getPartyThreatBonus();
   return Math.max(1, base + (Math.random() < 0.2 ? 1 : 0));
 }
@@ -2318,16 +2988,20 @@ function rollEnemyLevel(fightNum, nodeType) {
 function rollEnemyVariants(fightNum, nodeType) {
   if (nodeType === "boss") return [];
   const threat = getPartyThreatBonus();
-  const pool = ["angry", "beefy", "greasy", "rich", "tiny", "toxic"];
+  const loop = typeof getActInfo === "function" ? (getActInfo(state.wave || 1).loop || 1) : 1;
+  const loopBoost = Math.max(0, loop - 1) * 0.16;
+  const riskBoost = state.nodeRisk === "hard" ? 0.22 : state.nodeRisk === "easy" ? -0.2 : 0;
+  const pool = ["angry", "beefy", "greasy", "rich", "tiny", "toxic", "cursed", "armored", "speedy"];
   const picked = [];
-  const firstChance = Math.min(0.85, (fightNum === 1 ? 0.35 : 0.5) + threat * 0.08);
+  const firstChance = Math.max(0.1, Math.min(0.96, (fightNum === 1 ? 0.35 : 0.5) + threat * 0.08 + riskBoost + loopBoost));
   if (Math.random() < firstChance) {
     picked.push(randomFrom(pool));
-    const secondChance = Math.min(0.55, (nodeType === "elite" ? 0.35 : fightNum >= 4 ? 0.22 : 0.08) + threat * 0.06);
+    const secondChance = Math.min(0.78, (nodeType === "elite" ? 0.35 : fightNum >= 4 ? 0.22 : 0.08) + threat * 0.06 + loopBoost);
     if (Math.random() < secondChance) {
       const rest = pool.filter((v) => !picked.includes(v) && !(picked.includes("beefy") && v === "tiny") && !(picked.includes("tiny") && v === "beefy"));
       if (rest.length > 0) picked.push(randomFrom(rest));
-      if (fightNum >= 8 && Math.random() < 0.14) {
+      const thirdChance = Math.min(0.45, 0.14 + Math.max(0, loop - 1) * 0.12);
+      if ((fightNum >= 8 || loop >= 2) && Math.random() < thirdChance) {
         const rest2 = rest.filter((v) => !picked.includes(v));
         if (rest2.length > 0) picked.push(randomFrom(rest2));
       }
@@ -2350,10 +3024,13 @@ function buildEnemyActionDeck(typeId) {
 function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants = null) {
   const tmpl = ENEMY_TYPES[typeId];
   const isMerchant = Boolean(tmpl && tmpl.isMerchant);
-  const level = isMerchant
-    ? Math.max(1, 1 + Math.floor(Math.max(0, fightNum - 1) / 3) + getPartyThreatBonus())
+  const isGunsmith = Boolean(tmpl && tmpl.isGunsmith);
+  const isSuper = isMerchant || isGunsmith;
+  const revBonus = isGunsmith ? (state.gunsmithRevived || 0) * 2 : isMerchant ? (state.merchantRevived || 0) * 2 : 0;
+  const level = isSuper
+    ? Math.max(1, 1 + Math.floor(Math.max(0, fightNum - 1) / 3) + getPartyThreatBonus() + revBonus)
     : rollEnemyLevel(fightNum, nodeType);
-  const variants = isMerchant
+  const variants = isSuper
     ? []
     : Array.isArray(forcedVariants)
     ? forcedVariants.filter((v) => v && v !== "normal" && ENEMY_VARIANTS[v])
@@ -2363,6 +3040,8 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
   let varBlock = 0;
   let varAnnoy = 0;
   let varOil = 0;
+  let varPoison = 0;
+  let varEvade = 0;
   let varAtkBonus = 0;
   variants.forEach((vk) => {
     const vd = ENEMY_VARIANTS[vk];
@@ -2371,6 +3050,8 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
     varBlock += vd.startBlock;
     varAnnoy += vd.startAnnoyed;
     varOil += vd.startOiled;
+    varPoison += vd.startPoison || 0;
+    varEvade += vd.startEvade || 0;
     varAtkBonus += vd.attacksBonus;
   });
   hpMult = Math.max(0.5, hpMult);
@@ -2378,7 +3059,13 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
   const playerCount = Math.max(1, livingPlayers().length || state.players.length);
   let hp;
   let startBlk;
-  if (isMerchant) {
+  if (isGunsmith) {
+    const rawGsHp = Math.round(
+      250000000 * Math.pow(1.85, Math.max(0, level - 1)) * (1 + (playerCount - 1) * 0.5)
+    );
+    hp = Math.min(1e16, Math.max(250000000, rawGsHp));
+    startBlk = 120 + (level - 1) * 40;
+  } else if (isMerchant) {
     const rawMerchantHp = Math.round(
       10000000 * Math.pow(1.65, Math.max(0, level - 1)) * (1 + (playerCount - 1) * 0.5)
     );
@@ -2404,9 +3091,13 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
     uid: uidCounter++,
     typeId,
     isMerchant,
+    isGunsmith,
     hasMerchantGun: isMerchant,
     gunBullets: isMerchant ? 2 : 0,
     gunBluePos: 0,
+    magNormal: isGunsmith ? 12 : 0,
+    magBlue: isGunsmith ? 2 : 0,
+    maxMagBullets: 30,
     variantId: variants[0] || "normal",
     variants,
     level,
@@ -2414,7 +3105,7 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
     hp,
     maxHp: hp,
     block: startBlk,
-    evade: tmpl.startEvade || 0,
+    evade: (tmpl.startEvade || 0) + varEvade,
     enraged: false,
     deathStamp: null,
     attacksPerPlayer: (tmpl.attacksPerPlayer || 1) + varAtkBonus,
@@ -2434,7 +3125,7 @@ function createEnemy(typeId, idx, fightNum, nodeType = "fight", forcedVariants =
     _dialogLockUntil: 0,
     statuses: {
       stunned: 0,
-      poisoned: 0,
+      poisoned: varPoison,
       annoyed: varAnnoy,
       annoyedAtk: varAnnoy > 0 ? 1 : 0,
       oiled: varOil
@@ -2471,6 +3162,7 @@ function pickAllowedEnemyMove(enemy) {
   const fear = computeEnemyFear(enemy);
   const canUse = (m) => {
     if (enemy.taserCooldown > 0 && m.stun) return false;
+    if (m.summonType && (livingEnemies().length >= 3 || (enemy.summonCooldown || 0) > 0)) return false;
     if (enemy.typeId === "boss_merchant" && m.merchantReload && (enemy.gunBullets || 0) >= 6) return false;
     return true;
   };
@@ -2502,6 +3194,16 @@ function pickAllowedEnemyMove(enemy) {
     if (exploitPick) return exploitPick;
   }
 
+  if (livingEnemies().length < 2 && (enemy.summonCooldown || 0) <= 0) {
+    const sumPick = pickMatchingFromDeck((m) => Boolean(m.summonType), 0.55);
+    if (sumPick) return sumPick;
+  }
+
+  if (p && p.hp > 0 && p.hp <= p.maxHp * 0.35) {
+    const lethalPick = pickMatchingFromDeck((m) => (m.max || 0) >= 6 || m.merchantShoot, 0.72);
+    if (lethalPick) return lethalPick;
+  }
+
   if (p && p.block >= 8) {
     const stunPick = pickMatchingFromDeck((m) => m.stun, 0.65);
     if (stunPick) return stunPick;
@@ -2531,7 +3233,7 @@ function rollEnemyMoves(enemy) {
   const lvlBonus = enemy.typeId === "boss_merchant"
     ? (enemy.level - 1) * 4
     : enemy.level - 1 + (enemy.rank === "boss" ? 1 : 0);
-  const dmg = move.isTaxBill
+  const dmg = move.isTaxBill || move.isSinsBill
     ? move.base + lvlBonus
     : move.merchantReload
     ? 0
@@ -2545,9 +3247,19 @@ function rollEnemyMoves(enemy) {
 
   const mult = enemy.doubleNextAttack ? 2 : 1;
   const bonus = enemy.statuses.annoyedAtk;
-  const totalPlayers = livingPlayers().length || 1;
+  const totalPlayers = battlePlayers().length || 1;
   const times = enemy.attacksPerPlayer * totalPlayers;
   const xTag = times > 1 ? ` x${times}` : "";
+  const riders = [];
+  if (move.stun) riders.push("⚡STUN");
+  if (move.poison) riders.push(`☠PSN+${move.poison}`);
+  if (move.embarrass) riders.push("😳CRINGE");
+  if (move.stealBux) riders.push(`💰-${move.stealBux}$`);
+  if (move.stealCardChance) riders.push("🤏STEAL");
+  if (move.selfBlock) riders.push(`🛡+${move.selfBlock}`);
+  if (move.selfHeal) riders.push(`💚+${move.selfHeal}`);
+  if (move.addCurse) riders.push("🎫CURSE");
+  const riderStr = riders.length > 0 ? ` [${riders.join(" ")}]` : "";
 
   if (move.merchantReload) {
     const blkGain = 15 + (enemy.level - 1) * 5;
@@ -2557,11 +3269,11 @@ function rollEnemyMoves(enemy) {
     const blueTag = enemy.gunBluePos > 0 ? " BLUE!" : "";
     const shown = (dmg + bonus) * mult;
     enemy.intentText = `REVOLVER [${b}/6${blueTag}]: ${shown}${xTag}`;
-  } else if (move.isTaxBill) {
-    enemy.intentText = `${move.label}${mult > 1 ? " [2X]" : ""}${xTag}`;
+  } else if (move.isTaxBill || move.isSinsBill) {
+    enemy.intentText = `${move.label}${mult > 1 ? " [2X]" : ""}${xTag}${riderStr}`;
   } else {
     const shown = (dmg + bonus) * mult;
-    enemy.intentText = `${move.label}: ${shown}${xTag}`;
+    enemy.intentText = `${move.label}: ${shown}${xTag}${riderStr}`;
   }
 }
 
@@ -2670,16 +3382,53 @@ function triggerEnemySurrender(eIdx) {
 
 function applySurrenderVote(playerIdx, vote) {
   if (!state.pendingSurrender) return;
+  if (!state.pendingSurrender.confirmed) state.pendingSurrender.confirmed = {};
   if (vote !== "spare" && vote !== "fight") return;
-  state.pendingSurrender.votes[playerIdx] = vote;
+  if (activeConnectedPlayers().length <= 1) {
+    state.pendingSurrender.votes[playerIdx] = vote;
+    state.pendingSurrender.confirmed[playerIdx] = true;
+    playSfx("card");
+    checkSurrenderComplete();
+    return;
+  }
+  if (state.pendingSurrender.votes[playerIdx] === vote) {
+    delete state.pendingSurrender.votes[playerIdx];
+    delete state.pendingSurrender.confirmed[playerIdx];
+  } else {
+    state.pendingSurrender.votes[playerIdx] = vote;
+    delete state.pendingSurrender.confirmed[playerIdx];
+  }
+  playSfx("card");
+  syncOnline();
+  render();
+  syncModalsFromState();
+}
+
+function applySurrenderConfirm(playerIdx) {
+  if (!state.pendingSurrender) return;
+  if (!state.pendingSurrender.confirmed) state.pendingSurrender.confirmed = {};
+  if (state.pendingSurrender.confirmed[playerIdx]) {
+    delete state.pendingSurrender.confirmed[playerIdx];
+    playSfx("card");
+    syncOnline();
+    render();
+    syncModalsFromState();
+    return;
+  }
+  if (!state.pendingSurrender.votes[playerIdx]) return;
+  state.pendingSurrender.confirmed[playerIdx] = true;
   playSfx("card");
   checkSurrenderComplete();
 }
 
 function checkSurrenderComplete() {
   if (!state.pendingSurrender) return;
+  if (!state.pendingSurrender.confirmed) state.pendingSurrender.confirmed = {};
   const connected = activeConnectedPlayers();
-  const allVoted = connected.every((pl) => state.pendingSurrender.votes[state.players.indexOf(pl)] !== undefined);
+  const allVoted = connected.every((pl) => {
+    const i = state.players.indexOf(pl);
+    return state.pendingSurrender.votes[i] !== undefined && Boolean(state.pendingSurrender.confirmed[i]);
+  });
   if (!allVoted) {
     syncOnline();
     render();
@@ -2748,55 +3497,147 @@ function spawnWaveEnemies(waveNum, nodeType) {
   const tier1 = ["burglar", "racoon", "drunkguy", "goose", "pigeon", "binchicken"];
   const tier2 = ["mallcop", "karen", "landlord", "cryptobro"];
   const tier3 = ["taxauditor", "floridaman", "emu"];
-  const tier12 = [...tier1, ...tier2];
+  const hellPool = ["hell_imp", "hell_lawyer", "hell_cerberus"];
+  const heavenPool = ["angel_bouncer", "biblical_wheel", "cloud_karen"];
+  const cosmicPool = [...hellPool, ...heavenPool, ...tier3];
   const list = [];
   const f = Math.max(1, state.fightsWon + 1);
+  const mapWaveRef = state.stageMap && state.stageMap.startWave ? state.stageMap.startWave : waveNum;
+  const ai = getActInfo(nodeType === "boss" ? mapWaveRef : waveNum);
+  const stageSlot = ai.stageSlot || 1;
+  const loop = ai.loop || 1;
 
   if (nodeType === "boss") {
-    const bossOrder = ["boss_megagoose", "boss_manager", "boss_irs"];
-    const actIdx = Math.max(0, Math.floor((waveNum - 1) / 7));
-    const mainBoss = bossOrder[actIdx % bossOrder.length];
+    const bossOrder = ["boss_megagoose", "boss_manager", "boss_irs", "boss_satan", "boss_god"];
+    const mainBoss = bossOrder[stageSlot - 1];
     list.push(createEnemy(mainBoss, 0, f, "boss"));
-    if (waveNum >= 28) list.push(createEnemy(randomFrom(tier1), 1, f, "fight"));
+    if (loop >= 2) {
+      const sidekickPool =
+        stageSlot === 4
+          ? hellPool
+          : stageSlot === 5
+          ? heavenPool
+          : loop >= 3
+          ? [...hellPool, ...heavenPool]
+          : [...tier2, ...hellPool];
+      list.push(createEnemy(randomFrom(sidekickPool), 1, f, loop >= 3 ? "elite" : "fight"));
+    }
+    return list;
+  }
+
+  if (loop >= 3) {
+    const primary =
+      stageSlot === 4
+        ? hellPool
+        : stageSlot === 5
+        ? heavenPool
+        : stageSlot === 3
+        ? ["taxauditor", "hell_lawyer", "biblical_wheel", "emu"]
+        : stageSlot === 2
+        ? ["mallcop", "karen", "angel_bouncer", "cloud_karen", "hell_imp"]
+        : cosmicPool;
+    if (nodeType === "elite") {
+      list.push(createEnemy(randomFrom(primary), 0, f, "elite"));
+      list.push(createEnemy(randomFrom(cosmicPool), 1, f, "elite"));
+      return list;
+    }
+    const cnt = Math.random() < 0.55 ? 3 : 2;
+    for (let i = 0; i < cnt; i++) {
+      list.push(createEnemy(i === 0 ? randomFrom(primary) : randomFrom(cosmicPool), i, f, "fight"));
+    }
+    return list;
+  }
+
+  if (stageSlot === 4) {
+    if (nodeType === "elite") {
+      list.push(createEnemy(randomFrom(hellPool), 0, f, "elite"));
+      list.push(createEnemy(loop >= 2 ? randomFrom(hellPool) : "hell_imp", 1, f, "fight"));
+      return list;
+    }
+    const cnt = (loop >= 2 || f >= 9) && Math.random() < 0.45 ? 3 : 2;
+    const hellMix = [...hellPool, ...hellPool, "landlord", "taxauditor", "karen"];
+    for (let i = 0; i < cnt; i++) {
+      list.push(createEnemy(i === 0 ? randomFrom(hellPool) : randomFrom(hellMix), i, f, "fight"));
+    }
+    return list;
+  }
+
+  if (stageSlot === 5) {
+    if (nodeType === "elite") {
+      list.push(createEnemy(randomFrom(heavenPool), 0, f, "elite"));
+      list.push(createEnemy(randomFrom(heavenPool), 1, f, "fight"));
+      return list;
+    }
+    const cnt = (loop >= 2 || f >= 9) && Math.random() < 0.45 ? 3 : 2;
+    for (let i = 0; i < cnt; i++) {
+      list.push(createEnemy(randomFrom(heavenPool), i, f, "fight"));
+    }
+    return list;
+  }
+
+  if (loop === 2) {
+    const purgatory =
+      stageSlot === 1
+        ? [...tier1, ...hellPool, "angel_bouncer"]
+        : stageSlot === 2
+        ? [...tier2, ...heavenPool, "hell_imp"]
+        : [...tier3, "hell_lawyer", "biblical_wheel", "cloud_karen"];
+    if (nodeType === "elite") {
+      list.push(createEnemy(randomFrom(cosmicPool), 0, f, "elite"));
+      list.push(createEnemy(randomFrom(purgatory), 1, f, "fight"));
+      return list;
+    }
+    const cnt = Math.random() < 0.5 ? 3 : 2;
+    for (let i = 0; i < cnt; i++) {
+      list.push(createEnemy(i === 0 ? randomFrom([...hellPool, ...heavenPool, ...tier3]) : randomFrom(purgatory), i, f, "fight"));
+    }
+    return list;
+  }
+
+  if (stageSlot === 3) {
+    if (nodeType === "elite") {
+      list.push(createEnemy(randomFrom(tier3), 0, f, "elite"));
+      list.push(createEnemy(randomFrom(tier2), 1, f, "fight"));
+      return list;
+    }
+    const cnt = Math.random() < 0.35 ? 3 : 2;
+    const atoMix = [...tier3, ...tier3, "landlord", "karen", "cryptobro"];
+    for (let i = 0; i < cnt; i++) {
+      list.push(createEnemy(i === 0 ? randomFrom(tier3) : randomFrom(atoMix), i, f, "fight"));
+    }
+    return list;
+  }
+
+  if (stageSlot === 2) {
+    if (nodeType === "elite") {
+      list.push(createEnemy(randomFrom([...tier2, ...tier3]), 0, f, "elite"));
+      list.push(createEnemy(randomFrom([...tier1, ...tier2]), 1, f, "fight"));
+      return list;
+    }
+    const mallMix = [...tier2, ...tier2, "goose", "binchicken", "floridaman"];
+    list.push(createEnemy(randomFrom(tier2), 0, f, "fight"));
+    list.push(createEnemy(randomFrom(mallMix), 1, f, "fight"));
     return list;
   }
 
   if (nodeType === "elite") {
-    const elitePick = f <= 2 ? randomFrom(tier2) : randomFrom([...tier2, ...tier3]);
-    list.push(createEnemy(elitePick, 0, f, "elite"));
-    if (f >= 5) list.push(createEnemy(randomFrom(tier1), 1, f, "fight"));
+    list.push(createEnemy(randomFrom(tier2), 0, f, "elite"));
+    if (f >= 4) list.push(createEnemy(randomFrom(tier1), 1, f, "fight"));
     return list;
   }
 
   if (f === 1) {
     list.push(createEnemy(randomFrom(tier1), 0, f, "fight"));
   } else if (f === 2) {
-    if (Math.random() < 0.35) {
+    if (Math.random() < 0.3) {
       list.push(createEnemy(randomFrom(tier2), 0, f, "fight"));
     } else {
       list.push(createEnemy(randomFrom(tier1), 0, f, "fight"));
-      if (Math.random() < 0.5) list.push(createEnemy(randomFrom(tier1), 1, f, "fight"));
+      if (Math.random() < 0.55) list.push(createEnemy(randomFrom(tier1), 1, f, "fight"));
     }
-  } else if (f === 3) {
-    list.push(createEnemy(randomFrom(tier12), 0, f, "fight"));
-    list.push(createEnemy(randomFrom(tier1), 1, f, "fight"));
   } else {
-    const count = f >= 7 && Math.random() < 0.4 ? 3 : 2;
-    let t3Count = 0;
-    const maxT3 = f >= 10 ? 2 : 1;
-
-    for (let i = 0; i < count; i++) {
-      let pick;
-      if (t3Count < maxT3 && Math.random() < 0.26) {
-        pick = randomFrom(tier3);
-        t3Count += 1;
-      } else if (t3Count > 0 && f < 8) {
-        pick = randomFrom(tier1);
-      } else {
-        pick = randomFrom(tier12);
-      }
-      list.push(createEnemy(pick, i, f, "fight"));
-    }
+    list.push(createEnemy(randomFrom(tier1), 0, f, "fight"));
+    list.push(createEnemy(randomFrom([...tier1, ...tier2]), 1, f, "fight"));
   }
   return list;
 }
@@ -2810,7 +3651,21 @@ function startRunWithNames(names) {
   state.wave = 1;
   state.fightsWon = 0;
   state.nodeType = "fight";
+  state.nodeRisk = "normal";
   state.isMerchantFight = false;
+  state.isGunsmithFight = false;
+  state.merchantDefeated = false;
+  state.merchantGrudge = {};
+  state.gunsmithDefeated = false;
+  state.gunsmithGrudge = {};
+  state.foughtSuperBoss = false;
+  state.merchantRevived = 0;
+  state.gunsmithRevived = 0;
+  state.stageAnomaly = "none";
+  state.merchantParticipants = null;
+  state.merchantSpectators = {};
+  state.lastEventId = null;
+  state.lastRelicEligible = null;
   state.endlessMode = false;
   state.stageMap = null;
   if (!Array.isArray(state.fakePlayers)) state.fakePlayers = [];
@@ -2863,7 +3718,17 @@ function initBattlePlayersAndStart(waveNum, nodeType, enemiesList, opts = {}) {
   state.wave = waveNum;
   state.nodeType = nodeType;
   state.isMerchantFight = Boolean(opts.isMerchantFight);
+  state.isGunsmithFight = Boolean(opts.isGunsmithFight);
+  if (state.isMerchantFight || state.isGunsmithFight) state.foughtSuperBoss = true;
+  state.merchantParticipants = (state.isMerchantFight || state.isGunsmithFight)
+    ? (Array.isArray(opts.participants) && opts.participants.length > 0 ? [...opts.participants] : [0])
+    : null;
+  state.merchantSpectators = {};
+  state.lastRelicEligible = null;
   state.busy = false;
+  if (typeof codexMark === "function") {
+    enemiesList.forEach((en) => codexMark("enemies", en.typeId));
+  }
   if (!state.stageMap && typeof generateStageMap === "function") {
     state.stageMap = generateStageMap(waveNum);
   }
@@ -2912,20 +3777,35 @@ function initBattlePlayersAndStart(waveNum, nodeType, enemiesList, opts = {}) {
     p.hangoverPending = p.classId === "drunkard";
     p.fightPowers = { bunningsSnag: 0, tinfoilHat: 0, pyramidScheme: 0 };
     p.statuses = { stunned: 0, poisoned: 0, annoyed: 0, annoyedAtk: 0, embarrassed: 0 };
-    if (hasRelic(p, "loaded_dice") && p.hasGun && p.gunBullets < 6) {
-      p.gunBullets = Math.min(6, p.gunBullets + 1);
+    const ldCnt = countRelic(p, "loaded_dice");
+    if (ldCnt > 0 && p.hasGun && p.gunBullets < 6) {
+      p.gunBullets = Math.min(6, p.gunBullets + ldCnt);
       triggeredStartRelics.push("loaded_dice");
     }
+    ensurePlayerGuns(p);
     p.drawPile = shuffle(p.masterDeck.map((c) => makeCard(c.id, c.level)));
     p.discardPile = [];
-    p.hand = p.hasGun ? [makeCard("gun", 1)] : [];
+    p.hand = [];
+    p.guns.forEach((g) => {
+      g.firedThisTurn = false;
+      g.usedSpeedloader = false;
+      p.hand.push(makeCard("gun", 1, { gunId: g.id }));
+      if (g.hasMag) p.hand.push(makeCard("gun_mag", 1, { gunId: g.id }));
+    });
     if (p.hp > 0 && hasRelic(p, "onion_ring")) {
       p.hand.push(makeCard("onion", 1));
       triggeredStartRelics.push("onion_ring");
     }
+    if (p.hp > 0 && hasRelic(p, "lucky_rabbit")) {
+      drawCards(p, 1);
+      triggeredStartRelics.push("lucky_rabbit");
+    }
     if (p.hp > 0 && hasRelic(p, "air_superiority")) {
       p.hand.push(makeCard("fighter_jet", 1));
       triggeredStartRelics.push("air_superiority");
+    }
+    if (p.hp > 0 && hasRelic(p, "infinite_apron")) {
+      p.hand.push(makeCard(Math.random() < 0.2 ? "gun_ammo_blue" : "gun_ammo", 1));
     }
     if (p.hp > 0) drawCards(p, Math.max(0, getDrawTarget(p) - p.hand.length));
     if (p.hp > 0 && hasRelic(p, "duct_tape_roll")) {
@@ -2933,18 +3813,51 @@ function initBattlePlayersAndStart(waveNum, nodeType, enemiesList, opts = {}) {
       if (nonGun.length > 0) randomFrom(nonGun).level += 1;
       triggeredStartRelics.push("duct_tape_roll");
     }
-    if (p.hp > 0 && hasRelic(p, "pocket_sand")) {
-      p.block += 6;
-      recordSupportEvent(p.name, p.name, "self", "BLK", "Pocket Sand", 6);
+    const psCnt = countRelic(p, "pocket_sand");
+    if (p.hp > 0 && psCnt > 0) {
+      p.block += 6 * psCnt;
+      recordSupportEvent(p.name, p.name, "self", "BLK", "Pocket Sand", 6 * psCnt);
       const aliveE = livingEnemies();
-      if (aliveE.length > 0) randomFrom(aliveE).statuses.poisoned += 2 + (hasRelic(p, "toxic_barrel") ? 1 : 0);
+      if (aliveE.length > 0) randomFrom(aliveE).statuses.poisoned += 2 * psCnt + countRelic(p, "toxic_barrel");
       triggeredStartRelics.push("pocket_sand");
     }
-    if (hasRelic(p, "oily_rags")) {
-      state.enemies.forEach((e) => { e.statuses.oiled += 1; });
+    p.evadeCharges = countRelic(p, "rusty_horseshoe") + countRelic(p, "angel_wings");
+    p.wingsTurnCounter = 0;
+    const hrCnt = countRelic(p, "halo_ring");
+    if (p.hp > 0 && hrCnt > 0) {
+      p.block += 6 * hrCnt;
+      triggeredStartRelics.push("halo_ring");
+    }
+    const hcCnt = countRelic(p, "hell_credit");
+    if (p.hp > 0 && hcCnt > 0 && !hasRelic(p, "god_mode")) {
+      p.hp = Math.max(1, p.hp - 2 * hcCnt);
+      triggeredStartRelics.push("hell_credit");
+    }
+    if (p.hp > 0 && state.stageAnomaly === "tax_season") drawCards(p, 1);
+    if (p.hp > 0 && state.stageAnomaly === "divine_audit") {
+      p.block += 6;
+      drawCards(p, 1);
+    }
+    if (p.hp > 0 && state.stageAnomaly === "happy_hour") {
+      p.statuses.annoyed += 1;
+      if (p.statuses.annoyedAtk === 0) p.statuses.annoyedAtk = 1;
+    }
+    const orCnt = countRelic(p, "oily_rags");
+    if (orCnt > 0) {
+      state.enemies.forEach((e) => { e.statuses.oiled += orCnt; });
       triggeredStartRelics.push("oily_rags");
     }
   });
+
+  if (state.stageAnomaly === "grease_week" || state.stageAnomaly === "brimstone_rain") {
+    state.enemies.forEach((e) => { e.statuses.oiled += 1; });
+  }
+  if (state.stageAnomaly === "clearance_rush") {
+    state.enemies.forEach((e) => { e.block += 3; });
+  }
+  if (state.stageAnomaly === "divine_audit") {
+    state.enemies.forEach((e) => { e.evade = (e.evade || 0) + 1; });
+  }
 
   if (anyScammer) {
     state.enemies.forEach((e) => {
@@ -2955,11 +3868,24 @@ function initBattlePlayersAndStart(waveNum, nodeType, enemiesList, opts = {}) {
   }
 
   applyEnvironmentalIntro();
-  if (triggeredStartRelics.length > 0 && !opts.isMerchantFight) {
+  if (triggeredStartRelics.length > 0 && !opts.isMerchantFight && !opts.isGunsmithFight && !state.enemies.some((e) => e.rank === "boss")) {
     recordRelicTrigger(randomFrom(triggeredStartRelics), state.players[0], 0.85);
   }
 
-  const firstAlive = state.players.findIndex((p) => p.hp > 0 && !p.disconnected);
+  if (typeof codexMark === "function") {
+    state.players.forEach((pl) => {
+      if (pl.disconnected) return;
+      (pl.relics || []).forEach((rid) => codexMark("relics", rid));
+      (pl.masterDeck || []).forEach((c) => codexMark("cards", c.id));
+      if (pl.hasGun) codexMark("cards", "gun");
+    });
+  }
+  const firstAlive = state.players.findIndex(
+    (p, idx) =>
+      p.hp > 0 &&
+      !p.disconnected &&
+      (!state.isMerchantFight || !Array.isArray(state.merchantParticipants) || state.merchantParticipants.includes(idx))
+  );
   state.activePlayerIdx = firstAlive === -1 ? 0 : firstAlive;
   const tag = nodeType === "boss" ? "BOSS WAVE" : nodeType === "elite" ? "ELITE WAVE" : `wave ${state.wave}`;
   const threat = getPartyThreatBonus();
@@ -3004,11 +3930,20 @@ function startCustomBattle(waveNum, config = {}) {
 }
 
 function getEffectiveMaxEnergy(p) {
-  return p.baseMaxEnergy + p.fightMaxEnergyBonus + (hasRelic(p, "espresso") ? 1 : 0) + (hasRelic(p, "air_superiority") ? 3 : 0);
+  return (
+    p.baseMaxEnergy +
+    p.fightMaxEnergyBonus +
+    countRelic(p, "espresso") +
+    countRelic(p, "hell_credit") +
+    countRelic(p, "loyalty_platinum") +
+    2 * countRelic(p, "smith_apron") +
+    3 * countRelic(p, "air_superiority")
+  );
 }
 
 function getDrawTarget(p) {
-  return hasRelic(p, "extra_pocket") ? 6 : 5;
+  if (hasRelic(p, "bottomless_deck")) return Math.min(getMaxHandSize(p), 9);
+  return 5 + countRelic(p, "extra_pocket") + countRelic(p, "mega_pockets");
 }
 
 function beginPlayerTurn() {
@@ -3021,19 +3956,71 @@ function beginPlayerTurn() {
 
   if (p.hangoverPending) {
     p.hangoverPending = false;
-    p.statuses.embarrassed = isImmuneToControl(p) ? 0 : 1;
+    p.statuses.embarrassed = isImmuneToControl(p) || hasRelic(p, "halo_ring") ? 0 : 1;
   } else {
     p.statuses.embarrassed = 0;
   }
+  const awCnt = countRelic(p, "angel_wings");
+  if (awCnt > 0) {
+    p.wingsTurnCounter = (p.wingsTurnCounter || 0) + 1;
+    if (p.wingsTurnCounter % 2 === 0) {
+      p.evadeCharges = Math.max(p.evadeCharges || 0, awCnt);
+      spawnFloatText("ANGEL WINGS!", "fp-info", true, { kind: "player" });
+    }
+  }
   p.cardsPlayedThisTurn = 0;
+  p.usedOnePunchThisTurn = false;
+  p.usedDownDownThisTurn = false;
+  p.usedSpicySauceThisTurn = false;
+  ensurePlayerGuns(p).forEach((g) => { g.firedThisTurn = false; g.firesThisTurn = 0; });
 
-  if (hasRelic(p, "cardboard_box")) {
-    p.block += 2;
-    recordSupportEvent(p.name, p.name, "self", "BLK", "Cardboard Armor", 2);
+  const tpCnt = countRelic(p, "coles_trolley_pass");
+  if (tpCnt > 0) p.bux += 15 * tpCnt;
+
+  const saCnt = countRelic(p, "smith_apron");
+  if (saCnt > 0) {
+    p.block += 25 * saCnt;
+    recordSupportEvent(p.name, p.name, "self", "BLK", "Blacksmith's Lead Apron", 25 * saCnt);
+  }
+
+  if (hasRelic(p, "eternal_blueprint")) {
+    const guns = ensurePlayerGuns(p);
+    if (guns.length > 0) {
+      if (!guns[0].hasMag) { guns[0].hasMag = true; guns[0].maxBullets = 30; guns[0].maxBlue = 3; guns[0].magNormal = guns[0].bullets || 0; guns[0].magBlue = guns[0].bluePositions.length; }
+      guns.forEach((g) => {
+        if (g.hasMag) { g.magNormal = Math.min(99, g.magNormal + 2); g.magBlue = Math.min(99, g.magBlue + 1); }
+        else { g.bullets = Math.min(6, g.bullets + 1); }
+      });
+      syncLegacyGunFields(p);
+    }
+  }
+
+  if (hasRelic(p, "dual_wield_god")) {
+    ensurePlayerGuns(p).forEach((g) => {
+      if (g.hasMag) g.magBlue = Math.min(99, g.magBlue + 1);
+      else if (g.bullets < 6) {
+        g.bullets += 1;
+        if (!g.bluePositions.includes(g.bullets)) g.bluePositions.push(g.bullets);
+      }
+    });
+    syncLegacyGunFields(p);
+  }
+
+  const lpCnt = countRelic(p, "loyalty_platinum");
+  if (lpCnt > 0) {
+    p.block += 10 * lpCnt;
+    recordSupportEvent(p.name, p.name, "self", "BLK", "Flybuys Platinum", 10 * lpCnt);
+  }
+
+  const cbCnt = countRelic(p, "cardboard_box");
+  if (cbCnt > 0) {
+    p.block += 2 * cbCnt;
+    recordSupportEvent(p.name, p.name, "self", "BLK", "Cardboard Armor", 2 * cbCnt);
     recordRelicTrigger("cardboard_box", p, 0.25);
   }
-  if (hasRelic(p, "infinite_money")) {
-    p.bux += 100;
+  const imCnt = countRelic(p, "infinite_money");
+  if (imCnt > 0) {
+    p.bux += 100 * imCnt;
     recordRelicTrigger("infinite_money", p, 0.55);
   }
 
@@ -3071,7 +4058,7 @@ function beginPlayerTurn() {
   const targetHand = getDrawTarget(p);
   if (p.hand.length < targetHand) drawCards(p, targetHand - p.hand.length);
 
-  if (hasRelic(p, "instaloader") && p.hand.length < 12) {
+  if (hasRelic(p, "instaloader") && p.hand.length < getMaxHandSize(p)) {
     const ammoId = Math.random() < 0.25 ? "gun_ammo_blue" : "gun_ammo";
     p.hand.push(makeCard(ammoId, 1));
     recordRelicTrigger("instaloader", p, 0.65);
@@ -3104,8 +4091,9 @@ function beginPlayerTurn() {
 
 function drawCards(p, count) {
   const drawn = [];
+  const maxHand = getMaxHandSize(p);
   for (let i = 0; i < count; i++) {
-    if (p.hand.length >= 12) break;
+    if (getHandSlotsUsed(p) >= maxHand) break;
     if (p.drawPile.length === 0) {
       if (p.discardPile.length === 0) break;
       p.drawPile = shuffle(p.discardPile);
@@ -3113,6 +4101,7 @@ function drawCards(p, count) {
     }
     const card = p.drawPile.pop();
     p.hand.push(card);
+    if (typeof codexMark === "function") codexMark("cards", card.id);
     drawn.push(card);
   }
   if (drawn.length > 0) {
@@ -3146,33 +4135,37 @@ function countNonGunCards(p) {
 
 function computePlayerAttack(p, baseDmg) {
   let dmg = baseDmg + p.statuses.annoyedAtk;
-  if (hasRelic(p, "brass_knuckles")) dmg += 2;
+  dmg += 2 * countRelic(p, "brass_knuckles") + 6 * countRelic(p, "coles_manager_key") + (state.stageAnomaly === "brimstone_rain" ? 2 : 0);
   if (p.fightPowers && p.fightPowers.pyramidScheme > 0) dmg += p.fightPowers.pyramidScheme;
   if (p.statuses.embarrassed > 0) {
     if (p.classId === "drunkard") dmg += 3;
     else dmg -= 1;
   }
-  return Math.max(0, dmg);
+  const finalDmg = Math.max(0, dmg);
+  return isLiteralGodPlayer(p) && finalDmg > 0 ? Math.round(finalDmg * 1000) : finalDmg;
 }
 
 function computePlayerBlockGain(p, baseBlk) {
   let blk = baseBlk;
   if (p.statuses.embarrassed > 0) blk -= 1;
-  return Math.max(0, blk);
+  const finalBlk = Math.max(0, blk);
+  return isLiteralGodPlayer(p) && finalBlk > 0 ? Math.round(finalBlk * 100) : finalBlk;
 }
 
 function healPlayer(p, amount, healer = null, cardName = null) {
+  const effAmt = amount > 0 && (isLiteralGodPlayer(p) || isLiteralGodPlayer(healer)) ? Math.round(amount * 25) : amount;
   const before = p.hp;
-  p.hp = Math.min(p.maxHp, p.hp + amount);
+  p.hp = Math.min(p.maxHp, p.hp + effAmt);
   const gained = p.hp - before;
-  if (amount > 0 && cardName && (healer || p)) {
-    recordWaveHealEvent(healer || p, p, cardName, amount);
+  if (effAmt > 0 && cardName && (healer || p)) {
+    recordWaveHealEvent(healer || p, p, cardName, effAmt);
   }
   if (
     amount > 0 &&
     p.fightPowers &&
     p.fightPowers.bunningsSnag > 0 &&
     !state.pendingShop &&
+    !state.pendingGunsmith &&
     !state.pendingCampfire &&
     !state.pendingEvent &&
     !state.pendingReward &&
@@ -3199,6 +4192,7 @@ function triggerGremlinPassive(p) {
 function triggerScammerPassive(p) {
   if (!p || p.classId !== "scammer") return;
   p.bux += 4;
+  playSfx("coin");
   spawnFloatText("+4$ HUSTLE", "fp-warn", true, { kind: "player" });
 }
 
@@ -3215,9 +4209,31 @@ function damageEnemy(enemy, amount, ignoreBlock = false, attacker = null, killMe
     return 0;
   }
   let dmg = amount;
+  if (!ignoreBlock && attacker && hasRelic(attacker, "one_punch") && !attacker.usedOnePunchThisTurn && dmg > 0) {
+    attacker.usedOnePunchThisTurn = true;
+    enemy.block = 0;
+    dmg *= 10;
+    spawnFloatText("ONE PUNCH x10!", "fp-warn", true, { kind: "player" });
+  }
+  if (!ignoreBlock && attacker && hasRelic(attacker, "spicy_sauce") && !attacker.usedSpicySauceThisTurn && dmg > 0) {
+    attacker.usedSpicySauceThisTurn = true;
+    enemy.statuses.oiled += 1;
+  }
+  const sfCnt = attacker ? countRelic(attacker, "slag_furnace") : 0;
+  if (!ignoreBlock && sfCnt > 0 && enemy.statuses.oiled > 0 && dmg > 0 && cardId !== "gun") {
+    dmg += 10 * sfCnt;
+    state.enemies.forEach((o) => { if (o !== enemy && o.hp > 0) o.statuses.oiled += sfCnt; });
+  }
+  if (attacker && hasRelic(attacker, "necromancer_ring") && (enemy.typeId === "boss_merchant" || enemy.typeId === "boss_gunsmith") && enemy.hp <= enemy.maxHp * 0.5 && dmg > 0) {
+    dmg *= 3;
+  }
+  if (!ignoreBlock && attacker && hasRelic(attacker, "coles_manager_key") && enemy.block > 0 && dmg > 0) {
+    enemy.block = Math.floor(enemy.block * 0.5);
+  }
   if (!ignoreBlock && enemy.statuses.oiled > 0 && dmg > 0) {
-    if (attacker && hasRelic(attacker, "greasy_pan")) {
-      dmg += 4;
+    const gpCnt = attacker ? countRelic(attacker, "greasy_pan") : 0;
+    if (gpCnt > 0) {
+      dmg += 2 + 2 * gpCnt;
       recordRelicTrigger("greasy_pan", attacker, 0.35);
     } else {
       dmg += 2;
@@ -3238,7 +4254,14 @@ function damageEnemy(enemy, amount, ignoreBlock = false, attacker = null, killMe
     dmg -= blocked;
     if (enemy.block === 0 && blocked > 0) brokeBlock = true;
   }
+  const scsCnt = attacker ? countRelic(attacker, "self_checkout_scanner") : 0;
+  if (scsCnt > 0 && dmg >= 15) {
+    attacker.bux += 4 * scsCnt;
+  }
   enemy.hp = Math.max(0, enemy.hp - dmg);
+  if (attacker && hasRelic(attacker, "necromancer_ring") && enemy.hp > 0 && enemy.hp <= enemy.maxHp * 0.5 && enemy.typeId !== "boss_merchant" && enemy.typeId !== "boss_gunsmith") {
+    enemy.hp = 0;
+  }
   enemy.shakeNow = true;
   enemy.hurtNow = true;
   if (brokeBlock) playSfx("shatter");
@@ -3252,6 +4275,19 @@ function damageEnemy(enemy, amount, ignoreBlock = false, attacker = null, killMe
     rollEnemyMoves(enemy);
     const eIdx = state.enemies.indexOf(enemy);
     spawnFloatText("BERSERK +2 ATK!", "fp-dmg", true, eIdx >= 0 ? { kind: "enemy", idx: eIdx } : null);
+  } else if (enemy.hp > 0 && !enemy.enraged && enemy.hp <= enemy.maxHp * 0.5 && ENEMY_REACTIONS.bossPhase2 && ENEMY_REACTIONS.bossPhase2[enemy.typeId]) {
+    enemy.enraged = true;
+    if (enemy.typeId === "boss_manager") { enemy.statuses.annoyedAtk += 3; enemy.block += 15; }
+    else if (enemy.typeId === "boss_irs") { enemy.block += 20; const tp = battlePlayers()[0]; if (tp) tp.discardPile.push(makeCard("parking_ticket", 1)); }
+    else if (enemy.typeId === "boss_merchant") { enemy.block += 60; enemy.gunBullets = Math.min(6, (enemy.gunBullets || 0) + 2); if (enemy.gunBluePos === 0) enemy.gunBluePos = enemy.gunBullets; }
+    else if (enemy.typeId === "boss_gunsmith") { enemy.block += 150; enemy.magNormal = Math.min(30, (enemy.magNormal || 0) + 8); enemy.magBlue = Math.min(3, (enemy.magBlue || 0) + 2); }
+    else if (enemy.typeId === "boss_satan") { enemy.block += 25; enemy.statuses.annoyedAtk += 2; const tp = battlePlayers()[0]; if (tp) tp.discardPile.push(makeCard("hot_potato", 1)); }
+    else if (enemy.typeId === "boss_god") { enemy.block += 30; enemy.evade = (enemy.evade || 0) + 2; enemy.statuses.annoyedAtk += 2; }
+    setEnemyDialog(enemy, ENEMY_REACTIONS.bossPhase2[enemy.typeId], false, getDialogueCtx(attacker || displayedPlayer(), enemy), true);
+    playSfx("vine_boom");
+    rollEnemyMoves(enemy);
+    const eIdx = state.enemies.indexOf(enemy);
+    spawnFloatText("PHASE 2!", "fp-dmg", true, eIdx >= 0 ? { kind: "enemy", idx: eIdx } : null);
   } else if (enemy.hp > 0) {
     setEnemyDialog(enemy, ENEMY_TYPES[enemy.typeId].hurtLines, false);
   } else {
@@ -3266,6 +4302,9 @@ function damageEnemy(enemy, amount, ignoreBlock = false, attacker = null, killMe
     state.reputation.kills += 1;
     state.reputation.killedByType[enemy.typeId] = (state.reputation.killedByType[enemy.typeId] || 0) + 1;
     if (enemy.typeId === "boss_merchant") state.reputation.merchantKills = (state.reputation.merchantKills || 0) + 1;
+    if (enemy.typeId === "boss_gunsmith") state.reputation.gunsmithKills = (state.reputation.gunsmithKills || 0) + 1;
+    if (enemy.typeId === "boss_satan") state.reputation.satanKills = (state.reputation.satanKills || 0) + 1;
+    if (enemy.typeId === "boss_god") state.reputation.godKills = (state.reputation.godKills || 0) + 1;
     if (enemy.rank === "boss") state.reputation.bossesKilled += 1;
     if (enemy.rank === "elite") state.reputation.elitesKilled += 1;
     if (cardId === "slap") state.reputation.slapKills = (state.reputation.slapKills || 0) + 1;
@@ -3622,6 +4661,20 @@ function applySupportTarget(playerIdx, side, targetIdx) {
       triggerScreenFx("fx-heal");
       spawnFloatText(`${ally.name} +${blk} BLK`, "fp-heal", true, { kind: "player" });
       log(`${p.name} put sunscreen on ${ally.name} (+${blk} blk${dealt ? `, -${dealt} dmg` : ""})`);
+    } else if (id === "holy_water") {
+      ally.statuses.poisoned = 0;
+      ally.statuses.embarrassed = 0;
+      const amt = 8 * lvl;
+      healPlayer(ally, amt, p, def.name);
+      didHeal = true;
+      const blk = computePlayerBlockGain(ally, 5 * lvl);
+      ally.block += blk;
+      recordSupportEvent(p.name, ally.name, tSide, "BLK", def.name, blk);
+      recordPlayerWaveAction(p, "block");
+      playSfx("heal");
+      triggerScreenFx("fx-heal");
+      spawnFloatText(`${ally.name} +${amt} HP / +${blk} BLK`, "fp-heal", true, { kind: "player" });
+      log(`${p.name} blessed ${ally.name} with holy water (+${amt} hp, +${blk} blk, cleansed!)`);
     } else if (id === "fire_extinguisher") {
       ally.statuses.poisoned = 0;
       ally.statuses.embarrassed = 0;
@@ -3699,7 +4752,7 @@ function applySupportTarget(playerIdx, side, targetIdx) {
   } else if (id === "drink") {
     const stacks = 1 + (hasRelic(p, "toxic_barrel") ? 1 : 0);
     enemy.statuses.poisoned += stacks;
-    enemy.hp = Math.max(0, enemy.hp - 2);
+    damageEnemy(enemy, 2, true, p, "poison", "drink");
     isTroll = true;
     playSfx("poison");
     spawnFloatText(`-2 HP / +${stacks} PSN`, "fp-warn", true, enemyAnchor);
@@ -3750,14 +4803,19 @@ function applySupportTarget(playerIdx, side, targetIdx) {
 
   if (enemy.hp > 0) {
     enemy._lastDialog = { kind: isTroll ? "taunt" : "helpedMe", ts: Date.now() };
-    const mode = classifyEnemyHelpReaction(p, enemy, isTroll);
-    const pool =
-      mode === "troll"
-        ? ENEMY_REACTIONS.enemyHelpedTroll
-        : mode === "food"
-        ? ENEMY_REACTIONS.enemyHelpedFood
-        : ENEMY_REACTIONS.enemyHelpedStupid;
-    setEnemyDialog(enemy, pool, false, getDialogueCtx(p, enemy), true);
+    const isSuperOrGod = enemy.typeId === "boss_god" || enemy.typeId === "boss_merchant" || enemy.typeId === "boss_gunsmith";
+    if (!isTroll && !isSuperOrGod && isLiteralGodPlayer(p) && ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.healEnemy) {
+      setEnemyDialog(enemy, ENEMY_REACTIONS.literalGodMoments.healEnemy, false, getDialogueCtx(p, enemy), true);
+    } else {
+      const mode = classifyEnemyHelpReaction(p, enemy, isTroll);
+      const pool =
+        mode === "troll"
+          ? ENEMY_REACTIONS.enemyHelpedTroll
+          : mode === "food"
+          ? ENEMY_REACTIONS.enemyHelpedFood
+          : ENEMY_REACTIONS.enemyHelpedStupid;
+      setEnemyDialog(enemy, pool, false, getDialogueCtx(p, enemy), true);
+    }
   }
 
   checkBattleEnd();
@@ -3773,18 +4831,19 @@ function cancelSupportPick(playerIdx) {
   render();
 }
 
-function playCard(handIndex) {
+function playCard(handIndex, evt = null) {
   if (!isMyTurn()) return;
+  const forceModal = Boolean(evt && evt.shiftKey);
   emitHover(null);
   previewHoverTarget(null, null);
   if (net.mode === "client") {
     sendClientAction({ action: "playCard", handIndex, targetEnemyIdx: state.targetEnemyIdx });
     return;
   }
-  executePlayCard(state.activePlayerIdx, handIndex, state.targetEnemyIdx);
+  executePlayCard(state.activePlayerIdx, handIndex, state.targetEnemyIdx, forceModal);
 }
 
-function executePlayCard(playerIdx, handIndex, targetIdx) {
+function executePlayCard(playerIdx, handIndex, targetIdx, forceModal = false) {
   if (state.busy) return;
   const p = state.players[playerIdx];
   const cardObj = p && p.hand ? p.hand[handIndex] : null;
@@ -3797,6 +4856,11 @@ function executePlayCard(playerIdx, handIndex, targetIdx) {
       playSfx("click");
       log("not enough energy");
       syncOnline();
+      return;
+    }
+    if (net.mode === "solo" && !forceModal) {
+      state.pendingSupportPick = { playerIdx, handIndex };
+      applySupportTarget(playerIdx, "player", playerIdx);
       return;
     }
     playSfx("card");
@@ -3813,6 +4877,7 @@ function executePlayCard(playerIdx, handIndex, targetIdx) {
   const prevTargetHp = target ? target.hp : 0;
   const prevTargetBlk = target ? target.block : 0;
   const prevTargetOil = target && target.statuses ? target.statuses.oiled : 0;
+  const prevCardLevel = cardObj.level || 1;
   allyDiedThisPlay = false;
   currentActionMeta = { kind: "player", cardId, actor: p.name };
 
@@ -3854,7 +4919,7 @@ function executePlayCard(playerIdx, handIndex, targetIdx) {
       livingEnemies().length > 0
     ) {
       try {
-        reactEnemiesToCard(cardId, p, target, { dealt: dealtAmt, brokeBlock: brokeBlk, ignited });
+        reactEnemiesToCard(cardId, p, target, { dealt: dealtAmt, brokeBlock: brokeBlk, ignited, cardLevel: prevCardLevel });
       } catch (e) {
         console.warn("reactEnemiesToCard error:", e);
       }
@@ -3894,21 +4959,34 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     });
   }
 
+  if (cardObj.id === "gun_mag") {
+    const g = getGunForCard(p, cardObj);
+    if (g) log(`MAG: ${g.magNormal} normal / ${g.magBlue} blue (cap ${g.maxBullets}N/${g.maxBlue}B)`);
+    playSfx("card", false);
+    return;
+  }
+
   if (cardObj.id === "gun") {
-    const unlimitedGun = hasRelic(p, "instaloader");
-    if (p.gunFiredThisTurn && !unlimitedGun) {
-      log("already pulled the trigger this turn");
+    const g = getGunForCard(p, cardObj);
+    if (!g) return;
+    const unlimitedGun = hasRelic(p, "instaloader") || hasRelic(p, "dual_wield_god") || isLiteralGodPlayer(p);
+    const maxFires = hasRelic(p, "forge_heart") ? 2 : 1;
+    g.firesThisTurn = g.firesThisTurn || (g.firedThisTurn ? 1 : 0);
+    if (g.firesThisTurn >= maxFires && !unlimitedGun) {
+      log("this gun already fired all its shots this turn!");
       syncOnline();
       return;
     }
     if (!target) return;
-    if (!unlimitedGun) p.gunFiredThisTurn = true;
-    const freeSpeedload = unlimitedGun || (hasRelic(p, "speedloader") && !p.usedSpeedloader);
-    if (hasRelic(p, "speedloader") && !p.usedSpeedloader && !unlimitedGun) {
+    g.firesThisTurn += 1;
+    if (!unlimitedGun && g.firesThisTurn >= maxFires) g.firedThisTurn = true;
+    const freeSpeedload = unlimitedGun || hasRelic(p, "forge_heart") || hasRelic(p, "gold_trigger") || (hasRelic(p, "speedloader") && !g.usedSpeedloader);
+    if (hasRelic(p, "speedloader") && !g.usedSpeedloader && !unlimitedGun) {
       recordRelicTrigger("speedloader", p, 0.55);
     }
-    p.usedSpeedloader = true;
-    fireGun(p, target, freeSpeedload, enemyAnchor);
+    g.usedSpeedloader = true;
+    fireGun(p, target, freeSpeedload, enemyAnchor, g);
+    syncLegacyGunFields(p);
     triggerInfiniteCoffee(p);
     checkBattleEnd();
     syncOnline();
@@ -3916,19 +4994,41 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     return;
   }
 
-  if (cardObj.id === "gun_ammo_blue") {
-    if (p.hasGun && p.gunBluePos > 0) {
+  if (cardObj.id === "gun_ammo" || cardObj.id === "gun_ammo_blue") {
+    const guns = ensurePlayerGuns(p);
+    if (guns.length === 0) {
       playSfx("click");
-      log("gun already has 1 blue bullet!");
+      log("u threw ur guns away - nothing to load!");
       syncOnline();
       return;
     }
-    if (p.hasGun && p.gunBullets >= 6) {
+    const isBlue = cardObj.id === "gun_ammo_blue";
+    const eligibleIdxs = guns
+      .map((g, i) => {
+        if (g.hasMag) {
+          return isBlue ? (g.magBlue < g.maxBlue ? i : -1) : (g.magNormal < g.maxBullets ? i : -1);
+        }
+        if (isBlue) return g.bluePositions.length < g.maxBlue && g.bullets < 6 ? i : -1;
+        return g.bullets < 6 ? i : -1;
+      })
+      .filter((i) => i !== -1);
+    if (eligibleIdxs.length === 0) {
       playSfx("click");
-      log("gun is full!");
+      log(isBlue ? "all guns are maxed on blue bullets!" : "all guns are full!");
       syncOnline();
       return;
     }
+    if (eligibleIdxs.length > 1) {
+      state.pendingGunPick = { playerIdx, handIndex, cardId: cardObj.id, level: cardObj.level || 1, eligibleIdxs };
+      playSfx("card");
+      syncOnline();
+      render();
+      syncModalsFromState();
+      return;
+    }
+    state.pendingGunPick = { playerIdx, handIndex, cardId: cardObj.id, level: cardObj.level || 1, eligibleIdxs };
+    applyGunAmmoPick(playerIdx, eligibleIdxs[0]);
+    return;
   }
 
   if (cardObj.id === "tape") {
@@ -3953,6 +5053,14 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
 
   p.energy -= cost;
   p.hand.splice(handIndex, 1);
+  if (hasRelic(p, "down_down_stamp") && !p.usedDownDownThisTurn) {
+    p.usedDownDownThisTurn = true;
+    state.enemies.forEach((en) => { if (en.hp > 0) en.statuses.oiled += 2; });
+    spawnFloatText("DOWN-DOWN OIL!", "fp-warn", true, { kind: "player" });
+  }
+  if (hasRelic(p, "copy_machine") && cardObj.id !== "gun" && cardObj.id !== "gun_ammo" && cardObj.id !== "gun_ammo_blue" && p.hand.length < getMaxHandSize(p)) {
+    p.hand.push(makeCard(cardObj.id, cardObj.level));
+  }
   triggerInfiniteCoffee(p);
 
   if (def.damage && p.fightPowers.pyramidScheme > 0) {
@@ -3988,6 +5096,150 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     triggerScreenFx("fx-bang", "screen-shake-hard");
     showBanner("CFA-44 YEETED!!", "banner-bang");
     log(`${p.name} launched ADMM (${aoeDmg} to all) & THREW THE ENTIRE CFA-44 (+${crashDmg} dmg)!`);
+    checkBattleEnd();
+    syncOnline();
+    render();
+    return;
+  }
+
+  const triggerDevilsPitchfork = () => {
+    const dpCnt = countRelic(p, "devils_pitchfork");
+    if (dpCnt <= 0) return;
+    state.enemies.forEach((en, idx) => {
+      if (en.hp > 0 && en.statuses && en.statuses.oiled > 0) {
+        const sd = damageEnemy(en, 4 * dpCnt, true, p, "normal", "pitchfork");
+        spawnFloatText(`PITCHFORK -${sd}`, "fp-warn", true, { kind: "enemy", idx });
+      }
+    });
+  };
+
+  if (cardObj.id === "pitchfork") {
+    p.discardPile.push(cardObj);
+    let dealt = 0;
+    let oiledBonus = false;
+    if (target) {
+      oiledBonus = target.statuses.oiled > 0;
+      dealt = damageEnemy(target, computePlayerAttack(p, (7 + (oiledBonus ? 5 : 0)) * cardObj.level), false, p, "normal", "pitchfork");
+      if (oiledBonus && target.hp > 0) {
+        target.statuses.poisoned += 2 * cardObj.level + countRelic(p, "toxic_barrel");
+        triggerDevilsPitchfork();
+      }
+    }
+    playSfx("hit");
+    triggerScreenFx("", "screen-shake");
+    spawnFloatText(oiledBonus ? `-${dealt} +PSN!` : `-${dealt}`, oiledBonus ? "fp-warn" : "fp-dmg", true, enemyAnchor);
+    log(`${p.name} jabbed with pitchfork (-${dealt} dmg${oiledBonus ? ", oiled bonus +psn!" : ""})`);
+    checkBattleEnd();
+    syncOnline();
+    render();
+    return;
+  }
+
+  if (cardObj.id === "brimmstone") {
+    p.discardPile.push(cardObj);
+    const dmg = computePlayerAttack(p, 10 * cardObj.level);
+    state.enemies.forEach((e, idx) => {
+      if (e.hp > 0) {
+        e.statuses.oiled += 2 * cardObj.level;
+        const d = damageEnemy(e, dmg, false, p, "nuke", "brimmstone");
+        spawnFloatText(`-${d} OIL`, "fp-warn", true, { kind: "enemy", idx });
+      }
+    });
+    triggerDevilsPitchfork();
+    triggerScammerPassive(p);
+    playSfx("bang");
+    triggerScreenFx("fx-bang", "screen-shake-hard");
+    showBanner("BRIMMSTONE!!", "banner-bang");
+    log(`${p.name} rained brimmstone (${dmg} dmg & +${2 * cardObj.level} oil to ALL!)`);
+    checkBattleEnd();
+    syncOnline();
+    render();
+    return;
+  }
+
+  if (cardObj.id === "hellfire_pepper") {
+    p.discardPile.push(cardObj);
+    p.statuses.annoyed += 2 * cardObj.level;
+    if (p.statuses.annoyedAtk === 0) p.statuses.annoyedAtk = 1;
+    let dealt = 0;
+    let ignited = false;
+    if (target) {
+      ignited = target.statuses.oiled > 0;
+      dealt = damageEnemy(target, computePlayerAttack(p, (6 + (ignited ? 14 : 0)) * cardObj.level), false, p, ignited ? "nuke" : "normal", "hellfire_pepper");
+      if (ignited) {
+        triggerDevilsPitchfork();
+        target.statuses.oiled = 0;
+      }
+    }
+    playSfx(ignited ? "bang" : "hit");
+    if (ignited) spawnExplosionFx(enemyAnchor, "HELLFIRE!");
+    triggerScreenFx(ignited ? "fx-bang" : "", ignited ? "screen-shake-hard" : "screen-shake");
+    spawnFloatText(ignited ? `IGNITE -${dealt}!` : `-${dealt} +ANNOY`, "fp-warn", true, enemyAnchor);
+    log(`${p.name} used hellfire pepper (-${dealt} dmg${ignited ? ", IGNITED!" : ""})`);
+    checkBattleEnd();
+    syncOnline();
+    render();
+    return;
+  }
+
+  if (cardObj.id === "deal_with_devil") {
+    if (!hasRelic(p, "god_mode")) p.hp = Math.max(1, p.hp - 6);
+    p.energy += 2 * cardObj.level;
+    p.bux += 25 * cardObj.level;
+    drawCards(p, 2 * cardObj.level);
+    triggerGremlinPassive(p);
+    playSfx("cash");
+    triggerScreenFx("fx-hurt", "screen-shake");
+    spawnFloatText(`+${2 * cardObj.level} NRG / +${25 * cardObj.level}$`, "fp-warn", true, { kind: "player" });
+    log(`${p.name} made a Deal with the Devil (-6 hp, +${2 * cardObj.level} nrg, drew ${2 * cardObj.level}, +${25 * cardObj.level}$)`);
+    checkBattleEnd();
+    syncOnline();
+    render();
+    return;
+  }
+
+  if (cardObj.id === "smite") {
+    p.discardPile.push(cardObj);
+    let dealt = 0;
+    if (target) {
+      if (target.block > 0) playSfx("shatter");
+      target.block = 0;
+      target.evade = 0;
+      dealt = damageEnemy(target, computePlayerAttack(p, 16 * cardObj.level), true, p, "nuke", "smite");
+      if (target.hp > 0) {
+        target.statuses.stunned += cardObj.level;
+        target.timesStunned = (target.timesStunned || 0) + 1;
+        rollEnemyMoves(target);
+        triggerScammerPassive(p);
+      }
+    }
+    playSfx("stun");
+    spawnExplosionFx(enemyAnchor, "SMITE!");
+    triggerScreenFx("fx-blue-bang", "screen-shake-hard");
+    spawnFloatText(`SMITE -${dealt}!`, "fp-warn", true, enemyAnchor);
+    log(`${p.name} called Divine Smite (stripped block/evade, -${dealt} dmg & stunned!)`);
+    checkBattleEnd();
+    syncOnline();
+    render();
+    return;
+  }
+
+  if (cardObj.id === "rapture") {
+    const dmg = computePlayerAttack(p, 24 * cardObj.level);
+    state.enemies.forEach((e, idx) => {
+      if (e.hp > 0) {
+        const d = damageEnemy(e, dmg, false, p, "nuke", "rapture");
+        spawnFloatText(`-${d}`, "fp-dmg", true, { kind: "enemy", idx });
+        spawnExplosionFx({ kind: "enemy", idx }, "RAPTURE!");
+      }
+    });
+    const healAmt = 10 * cardObj.level;
+    livingPlayers().forEach((pl) => healPlayer(pl, healAmt, p, def.name));
+    triggerGremlinPassive(p);
+    playSfx("bang");
+    triggerScreenFx("fx-blue-bang", "screen-shake-hard");
+    showBanner("THE RAPTURE!!", "banner-blue");
+    log(`${p.name} unleashed The Rapture (${dmg} dmg to ALL & healed team +${healAmt} hp!)`);
     checkBattleEnd();
     syncOnline();
     render();
@@ -4130,7 +5382,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
       playSfx("click");
       log("u threw ur gun away so u dropped the blue bullet");
     } else {
-      p.gunBullets += 1;
+      p.gunBullets = Math.min(6, p.gunBullets + 1);
       p.gunBluePos = p.gunBullets;
       playSfx("reload");
       spawnFloatText("+BLUE BULLET!", "fp-blk", true, { kind: "player" });
@@ -4185,7 +5437,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
       killed = wasAlive && target.hp <= 0;
       if (killed) p.bux += 6 * cardObj.level;
     }
-    playSfx(killed ? "cash" : "hit");
+    playSfx(killed ? "coin" : "hit");
     triggerScreenFx("", "screen-shake");
     spawnFloatText(killed ? `-${dealt} (+${6 * cardObj.level}$)` : `-${dealt}`, killed ? "fp-warn" : "fp-dmg", true, enemyAnchor);
     log(`${p.name} threw stone (-${dealt} dmg${killed ? `, +${6 * cardObj.level} le coin!` : ""})`);
@@ -4245,7 +5497,10 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
       ignited = target.statuses.oiled > 0;
       const base = (5 + (ignited ? 12 : 0)) * cardObj.level;
       dealt = damageEnemy(target, computePlayerAttack(p, base), false, p, ignited ? "nuke" : "normal", "matchstick");
-      if (ignited) target.statuses.oiled = 0;
+      if (ignited) {
+        triggerDevilsPitchfork();
+        target.statuses.oiled = 0;
+      }
     }
     playSfx(ignited ? "bang" : "hit");
     if (ignited) spawnExplosionFx(enemyAnchor, "IGNITE!");
@@ -4261,7 +5516,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
   if (cardObj.id === "slipper") {
     let dealt = 0;
     if (target) dealt = damageEnemy(target, computePlayerAttack(p, 7 * cardObj.level), false, p, "normal", "slipper");
-    const bounced = Math.random() < 0.5 && p.hand.length < 12;
+    const bounced = Math.random() < 0.5 && p.hand.length < getMaxHandSize(p);
     if (bounced) p.hand.push(cardObj);
     else p.discardPile.push(cardObj);
     playSfx("hit");
@@ -4402,6 +5657,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
       target.statuses.oiled += 3 * cardObj.level;
       target.statuses.poisoned += stacks;
       triggerScammerPassive(p);
+      triggerDevilsPitchfork();
     }
     playSfx("vine_boom");
     triggerScreenFx("fx-poison");
@@ -4476,7 +5732,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     recordSupportEvent(p.name, p.name, "self", "BLK", def.name, blk);
     const gainBux = 8 * cardObj.level;
     p.bux += gainBux;
-    playSfx("cash");
+    playSfx("coin");
     triggerScreenFx("fx-block");
     spawnFloatText(`+${blk} BLK / +${gainBux}$`, "fp-warn", true, { kind: "player" });
     log(`${p.name} flashed fake employee id (+${blk} blk, +${gainBux} le coin)`);
@@ -4568,7 +5824,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
             ? target.cards.splice(ammoIdx, 1)[0]
             : makeCard(Math.random() < 0.12 ? "gun_ammo_blue" : "gun_ammo", 1);
         target.cards.push(makeCard(Math.random() < 0.12 ? "gun_ammo_blue" : "gun_ammo", 1));
-        if (p.hand.length < 12) p.hand.push(stolen);
+        if (p.hand.length < getMaxHandSize(p)) p.hand.push(stolen);
         else p.discardPile.push(stolen);
         const mLines = (ENEMY_REACTIONS.merchantSpecial && ENEMY_REACTIONS.merchantSpecial.snatchedAmmo) || ENEMY_REACTIONS.cardPlayed.snatch;
         setEnemyDialog(target, mLines, false, getDialogueCtx(p, target), true);
@@ -4578,13 +5834,13 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
       } else if (target.cards.length > 0) {
         const stealIdx = Math.floor(Math.random() * target.cards.length);
         const stolen = target.cards.splice(stealIdx, 1)[0];
-        if (p.hand.length < 12) p.hand.push(stolen);
+        if (p.hand.length < getMaxHandSize(p)) p.hand.push(stolen);
         else p.discardPile.push(stolen);
         setEnemyDialog(target, ENEMY_REACTIONS.cardPlayed.snatch, false, getDialogueCtx(p, target), true);
         playSfx("snatch");
         showBanner("SNATCHED!", "banner-bang");
         log(`${p.name} snatched ${CARD_LIBRARY[stolen.id].name} from enemy!`);
-      } else if (p.hand.length < 12) {
+      } else if (p.hand.length < getMaxHandSize(p)) {
         const pocketLoot = randomFrom(["slap", "stone", "onion", "pocket_lint", "bandaids", "wallet"]);
         p.hand.push(makeCard(pocketLoot, 1));
         setEnemyDialog(target, ENEMY_REACTIONS.cardPlayed.snatch, false, getDialogueCtx(p, target), true);
@@ -4617,7 +5873,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     playSfx("hit");
     triggerScreenFx("", "screen-shake");
     spawnFloatText(`-${dealt} ONIONS`, "fp-dmg", true, enemyAnchor);
-    if (Math.random() < 0.35 && p.hand.length < 12) {
+    if (Math.random() < 0.35 && p.hand.length < getMaxHandSize(p)) {
       p.hand.push(makeCard("onion", 1));
       log(`${p.name}: onions (-${dealt} dmg + another onions)`);
     } else {
@@ -4634,6 +5890,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     if (target) {
       target.statuses.oiled += 2 * cardObj.level;
       triggerScammerPassive(p);
+      triggerDevilsPitchfork();
     }
     drawCards(p, 1);
     playSfx("card");
@@ -4670,7 +5927,7 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
     const copyable = p.hand.filter((c) => c.id !== "gun");
     if (copyable.length > 0) {
       const copiedNames = [];
-      for (let i = 0; i < cardObj.level && p.hand.length < 12; i++) {
+      for (let i = 0; i < cardObj.level && p.hand.length < getMaxHandSize(p); i++) {
         const pick = randomFrom(copyable);
         p.hand.push(makeCard(pick.id, pick.level));
         copiedNames.push(CARD_LIBRARY[pick.id].name);
@@ -4787,9 +6044,76 @@ function executePlayCardCore(playerIdx, handIndex, targetIdx) {
   render();
 }
 
-function fireGun(p, target, freeSpeedload = false, enemyAnchor = null) {
+function applyGunAmmoPick(playerIdx, gunIdx) {
+  const pg = state.pendingGunPick;
+  if (!pg || pg.playerIdx !== playerIdx) return;
+  const p = state.players[playerIdx];
+  const cardObj = p && p.hand ? p.hand[pg.handIndex] : null;
+  state.pendingGunPick = null;
+  closeModal();
+  if (!p || !cardObj || cardObj.id !== pg.cardId) {
+    syncOnline();
+    render();
+    return;
+  }
+  const guns = ensurePlayerGuns(p);
+  const g = guns[gunIdx];
+  if (!g) {
+    syncOnline();
+    render();
+    return;
+  }
+  const cost = getEffectiveCardCost(p, cardObj);
+  if (p.energy < cost) {
+    playSfx("click");
+    log("not enough energy");
+    syncOnline();
+    render();
+    return;
+  }
+  const isBlue = pg.cardId === "gun_ammo_blue";
+  const lvl = pg.level || 1;
+  p.energy -= cost;
+  p.hand.splice(pg.handIndex, 1);
+  removeFromMasterDeck(p, cardObj.id, 1, false);
+  if (g.hasMag) {
+    if (isBlue) g.magBlue = Math.min(g.maxBlue, g.magBlue + 1);
+    else g.magNormal = Math.min(g.maxBullets, g.magNormal + lvl);
+  } else if (isBlue) {
+    g.bullets = Math.min(6, g.bullets + 1);
+    if (!g.bluePositions.includes(g.bullets)) {
+      g.bluePositions.push(g.bullets);
+      g.bluePositions.sort((a, b) => a - b);
+    }
+  } else {
+    g.bullets = Math.min(6, g.bullets + lvl);
+  }
+  syncLegacyGunFields(p);
+  playSfx("reload");
+  spawnFloatText(isBlue ? "+BLUE BULLET!" : `+${lvl} BULLET`, isBlue ? "fp-blk" : "fp-warn", true, { kind: "player" });
+  log(`${p.name} loaded ${isBlue ? "a BLUE BULLET" : `+${lvl} bullet`} into Gun #${gunIdx + 1}!`);
+  syncOnline();
+  render();
+}
+
+function cancelGunAmmoPick(playerIdx) {
+  if (!state.pendingGunPick || state.pendingGunPick.playerIdx !== playerIdx) return;
+  state.pendingGunPick = null;
+  closeModal();
+  syncOnline();
+  render();
+}
+
+function fireGun(p, target, freeSpeedload = false, enemyAnchor = null, gunObj = null) {
+  const g = gunObj || getGunForCard(p, null);
+  if (!g) return;
   if (state.waveMemory) state.waveMemory.gunShotsFired += 1;
-  if (p.gunBullets <= 0) {
+  const shotDmgAmt = getGunBulletDamage(p, g);
+  if (hasRelic(p, "molten_trigger")) {
+    state.enemies.forEach((en) => { if (en.hp > 0) en.statuses.oiled += 3; });
+  }
+  const totalLoaded = g.hasMag ? (g.magNormal || 0) + (g.magBlue || 0) : (g.bullets || 0);
+  if (totalLoaded <= 0) {
     if (state.waveMemory) state.waveMemory.emptyClicks += 1;
     if (!freeSpeedload) p.energy = p.energy <= 1 ? 0 : 1;
     if (!isImmuneToControl(p)) {
@@ -4805,20 +6129,55 @@ function fireGun(p, target, freeSpeedload = false, enemyAnchor = null) {
     triggerScreenFx("fx-click", "screen-shake");
     showBanner("*click*", "banner-click");
     target._lastDialog = { kind: "emptyGunTaunt", ts: Date.now() };
-    setEnemyDialog(target, ENEMY_COMMON_LINES.click, false, null, true);
-    log(`${p.name} fired an empty gun... embarrassed`);
+    const ecPool = isLiteralGodPlayer(p) && target.typeId !== "boss_merchant" && target.typeId !== "boss_gunsmith" && target.typeId !== "boss_god" && ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.gunClick ? ENEMY_REACTIONS.literalGodMoments.gunClick : ENEMY_COMMON_LINES.click;
+    setEnemyDialog(target, ecPool, false, getDialogueCtx(p, target), true);
+    log(`${isLiteralGodPlayer(p) ? "god." : p.name} fired an empty gun... embarrassed`);
     return;
   }
 
-  const rigged = hasRelic(p, "nuclear_dice");
+  const rigged = hasRelic(p, "nuclear_dice") || hasRelic(p, "dual_wield_god");
   if (rigged) recordRelicTrigger("nuclear_dice", p, 0.7);
-  const chamber = rigged ? (p.gunBluePos > 0 ? p.gunBluePos : 1) : randomInt(1, 6);
-  const keepBullet = rigged || (p.classId === "gunslinger" && Math.random() < 0.30);
-  if (chamber === p.gunBluePos) {
-    if (!keepBullet) {
-      p.gunBullets -= 1;
-      p.gunBluePos = 0;
+  const keepChance =
+    0.50 * countRelic(p, "infinite_apron") +
+    0.25 * countRelic(p, "gold_trigger") +
+    (p.classId === "gunslinger" ? 0.30 : 0);
+  const keepBullet = rigged || Math.random() < Math.min(0.95, keepChance);
+
+  let isBlueHit = false;
+  let isNormalHit = false;
+  let hitChamber = 0;
+
+  if (g.hasMag) {
+    const denom = Math.max(totalLoaded, g.maxBullets || 6);
+    const hitRoll = rigged ? 1 : randomInt(1, denom);
+    if (hitRoll <= totalLoaded) {
+      const pickBlue = rigged ? g.magBlue > 0 : Math.random() < g.magBlue / totalLoaded;
+      if (pickBlue && g.magBlue > 0) {
+        isBlueHit = true;
+        if (!keepBullet) g.magBlue -= 1;
+      } else {
+        isNormalHit = true;
+        if (!keepBullet) g.magNormal = Math.max(0, g.magNormal - 1);
+      }
     }
+  } else {
+    hitChamber = rigged ? (g.bluePositions.length > 0 ? g.bluePositions[0] : 1) : randomInt(1, 6);
+    if (g.bluePositions.includes(hitChamber)) {
+      isBlueHit = true;
+      if (!keepBullet) {
+        g.bullets = Math.max(0, g.bullets - 1);
+        g.bluePositions = g.bluePositions.filter((bp) => bp !== hitChamber).map((bp) => (bp > hitChamber ? bp - 1 : bp));
+      }
+    } else if (hitChamber <= g.bullets) {
+      isNormalHit = true;
+      if (!keepBullet) {
+        g.bullets = Math.max(0, g.bullets - 1);
+        g.bluePositions = g.bluePositions.map((bp) => (bp > hitChamber ? bp - 1 : bp));
+      }
+    }
+  }
+
+  if (isBlueHit) {
     if (p.classId === "gunslinger") {
       p.block += 5;
       recordSupportEvent(p.name, p.name, "self", "BLK", "Quickdraw", 5);
@@ -4827,22 +6186,22 @@ function fireGun(p, target, freeSpeedload = false, enemyAnchor = null) {
     playSfx("bang");
     triggerScreenFx("fx-blue-bang", "screen-shake-hard");
     showBanner("BLUE SHOT!!", "banner-blue");
-state.enemies.forEach((e, idx) => {
+    state.enemies.forEach((e, idx) => {
       if (e.hp > 0) {
-        damageEnemy(e, 9999, true, p, "nuke", "gun");
+        damageEnemy(e, shotDmgAmt, true, p, "nuke", "gun");
         spawnExplosionFx({ kind: "enemy", idx }, "BLUE!");
-        spawnFloatText(e.hp > 0 ? "-9,999!!" : "OBLITERATED!", "fp-blk", true, { kind: "enemy", idx });
+        spawnFloatText(e.hp > 0 ? `-${fmtBigNum(shotDmgAmt)}!!` : "OBLITERATED!", "fp-blk", true, { kind: "enemy", idx });
         if (e.hp > 0 && e.typeId === "boss_merchant" && ENEMY_REACTIONS.merchantSpecial) {
-          setEnemyDialog(e, ENEMY_REACTIONS.merchantSpecial.surviveGun, false, getDialogueCtx(p, e), true);
+          setEnemyDialog(e, ENEMY_REACTIONS.merchantSpecial.surviveGun, false, getDialogueCtx(p, e, { dmgStr: fmtBigNum(shotDmgAmt) }), true);
+        } else if (e.hp > 0 && e.typeId === "boss_gunsmith" && ENEMY_REACTIONS.gunsmithSpecial) {
+          setEnemyDialog(e, g.hasMag || g.grip ? ENEMY_REACTIONS.gunsmithSpecial.usingMyGun : ENEMY_REACTIONS.gunsmithSpecial.surviveGun, false, getDialogueCtx(p, e, { dmgStr: fmtBigNum(shotDmgAmt) }), true);
+        } else if (e.hp > 0 && isLiteralGodPlayer(p) && e.typeId !== "boss_god" && ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.gunShot) {
+          setEnemyDialog(e, ENEMY_REACTIONS.literalGodMoments.gunShot, false, getDialogueCtx(p, e, { dmgStr: fmtBigNum(shotDmgAmt) }), true);
         }
       }
     });
-    log(`${p.name}: BLUE BULLET!! blasted EVERY enemy for 9,999 dmg!${keepBullet ? " (kept shell!)" : ""}`);
-  } else if (chamber <= p.gunBullets) {
-    if (!keepBullet) {
-      p.gunBullets -= 1;
-      if (p.gunBluePos > chamber) p.gunBluePos -= 1;
-    }
+    log(`${p.name}: BLUE BULLET!! blasted EVERY enemy for ${fmtBigNum(shotDmgAmt)} dmg!${keepBullet ? " (kept shell!)" : ""}`);
+  } else if (isNormalHit) {
     if (p.classId === "gunslinger") {
       p.block += 5;
       recordSupportEvent(p.name, p.name, "self", "BLK", "Quickdraw", 5);
@@ -4851,18 +6210,17 @@ state.enemies.forEach((e, idx) => {
     playSfx("bang");
     triggerScreenFx("fx-bang", "screen-shake-hard");
     showBanner("BANG!!", "banner-bang");
-    damageEnemy(target, 9999, true, p, "shot", "gun");
+    damageEnemy(target, shotDmgAmt, true, p, "shot", "gun");
     spawnExplosionFx(enemyAnchor, "BANG!");
-    spawnFloatText(
-      target.hp > 0 ? "-9,999!!" : keepBullet ? "BANG! KEPT SHELL!" : "BANG!!",
-      "fp-dmg",
-      true,
-      enemyAnchor
-    );
+    spawnFloatText(target.hp > 0 ? `-${fmtBigNum(shotDmgAmt)}!!` : keepBullet ? "BANG! KEPT SHELL!" : "BANG!!", "fp-dmg", true, enemyAnchor);
     if (target.hp > 0 && target.typeId === "boss_merchant" && ENEMY_REACTIONS.merchantSpecial) {
-      setEnemyDialog(target, ENEMY_REACTIONS.merchantSpecial.surviveGun, false, getDialogueCtx(p, target), true);
+      setEnemyDialog(target, ENEMY_REACTIONS.merchantSpecial.surviveGun, false, getDialogueCtx(p, target, { dmgStr: fmtBigNum(shotDmgAmt) }), true);
+    } else if (target.hp > 0 && target.typeId === "boss_gunsmith" && ENEMY_REACTIONS.gunsmithSpecial) {
+      setEnemyDialog(target, g.hasMag || g.grip ? ENEMY_REACTIONS.gunsmithSpecial.usingMyGun : ENEMY_REACTIONS.gunsmithSpecial.surviveGun, false, getDialogueCtx(p, target, { dmgStr: fmtBigNum(shotDmgAmt) }), true);
+    } else if (target.hp > 0 && isLiteralGodPlayer(p) && target.typeId !== "boss_god" && ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.gunShot) {
+      setEnemyDialog(target, ENEMY_REACTIONS.literalGodMoments.gunShot, false, getDialogueCtx(p, target, { dmgStr: fmtBigNum(shotDmgAmt) }), true);
     }
-    log(`${p.name}: BANG!! 9,999 dmg${keepBullet ? " (kept bullet!)" : ""}`);
+    log(`${p.name}: BANG!! ${fmtBigNum(shotDmgAmt)} dmg${keepBullet ? " (kept bullet!)" : ""}`);
   } else {
     if (!freeSpeedload) p.energy = p.energy <= 1 ? 0 : 1;
     if (hasRelic(p, "hollow_points")) {
@@ -4874,9 +6232,11 @@ state.enemies.forEach((e, idx) => {
     triggerScreenFx("fx-click");
     showBanner("*click*", "banner-click");
     target._lastDialog = { kind: "emptyGunTaunt", ts: Date.now() };
-    setEnemyDialog(target, ENEMY_COMMON_LINES.click, false, null, true);
+    const mcPool = isLiteralGodPlayer(p) && target.typeId !== "boss_merchant" && target.typeId !== "boss_gunsmith" && target.typeId !== "boss_god" && ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.gunClick ? ENEMY_REACTIONS.literalGodMoments.gunClick : ENEMY_COMMON_LINES.click;
+    setEnemyDialog(target, mcPool, false, getDialogueCtx(p, target), true);
     log(`${p.name}: *click*... missed`);
   }
+  syncLegacyGunFields(p);
 }
 
 function throwGun(handIndex, event) {
@@ -4900,10 +6260,17 @@ function executeThrowGun(playerIdx, handIndex, targetIdx) {
 
   dialogueLockUntil = Date.now() + 2800;
   currentActionMeta = { kind: "player", cardId: "gun", actor: p.name };
-  p.hand.splice(handIndex, 1);
-  p.hasGun = false;
-  p.gunBullets = 0;
-  p.gunBluePos = 0;
+  const thrownCard = p.hand.splice(handIndex, 1)[0];
+  ensurePlayerGuns(p);
+  const gIdx = p.guns.findIndex((g) => thrownCard && g.id === thrownCard.gunId);
+  if (gIdx !== -1) {
+    const removedGun = p.guns.splice(gIdx, 1)[0];
+    p.hand = p.hand.filter((c) => !(c.id === "gun_mag" && c.gunId === removedGun.id));
+  } else if (p.guns.length > 0) {
+    const removedGun = p.guns.shift();
+    p.hand = p.hand.filter((c) => !(c.id === "gun_mag" && c.gunId === removedGun.id));
+  }
+  syncLegacyGunFields(p);
 
   const tmpl = ENEMY_TYPES[target.typeId] || {};
   recordPlayerWaveAction(p, "card", { cardId: "gun", cardName: "threw the gun", targetName: tmpl.name || target.typeId });
@@ -4918,7 +6285,9 @@ function executeThrowGun(playerIdx, handIndex, targetIdx) {
   spawnFloatText(`-${dealt} YEET`, "fp-dmg", true, eIdx >= 0 ? { kind: "enemy", idx: eIdx } : null);
   showBanner(`YEET (${dealt} dmg)`, "banner-click");
   if (target.hp > 0) {
-    if (hadThrowTaunt) {
+    if (p.guns.length > 0 && ENEMY_REACTIONS.newSystems && ENEMY_REACTIONS.newSystems.backupGun) {
+      setEnemyDialog(target, ENEMY_REACTIONS.newSystems.backupGun, false, getDialogueCtx(p, target), true);
+    } else if (hadThrowTaunt) {
       target._lastDialog = null;
       setEnemyDialog(target, EXTRA_DIALOGUE.followUp.afterThrowGunTaunt, false, getDialogueCtx(p, target), true);
     } else {
@@ -5006,7 +6375,7 @@ function finishPlayerTurn(wasStunned = false) {
     const spams = p.hand.filter((c) => c.id === "spam_call");
     if (spams.length > 0 && !god) {
       p.hp = Math.max(0, p.hp - 2 * spams.length);
-      if (!isImmuneToControl(p)) p.statuses.embarrassed = 1;
+      if (!isImmuneToControl(p) && !hasRelic(p, "halo_ring")) p.statuses.embarrassed = 1;
       spawnFloatText(`-${2 * spams.length} SPAM`, "fp-dmg", true, { kind: "player" });
       if (p.hp <= 0) {
         checkPlayersDead();
@@ -5035,7 +6404,12 @@ function finishPlayerTurn(wasStunned = false) {
 
 function advanceTurn() {
   let nextIdx = state.activePlayerIdx + 1;
-  while (nextIdx < state.players.length && (state.players[nextIdx].hp <= 0 || state.players[nextIdx].disconnected)) {
+  while (
+    nextIdx < state.players.length &&
+    (state.players[nextIdx].hp <= 0 ||
+      state.players[nextIdx].disconnected ||
+      (state.isMerchantFight && Array.isArray(state.merchantParticipants) && !state.merchantParticipants.includes(nextIdx)))
+  ) {
     nextIdx += 1;
   }
   if (nextIdx < state.players.length) {
@@ -5092,8 +6466,45 @@ async function runEnemyPhase() {
       enemy.fakeBillTimers = remaining;
     }
 
+    if (battlePlayers().some((pl) => hasRelic(pl, "time_freeze")) && enemy.statuses.stunned <= 0) {
+      enemy.statuses.stunned = 1;
+      spawnFloatText("ZA WARUDO!", "fp-warn", true, enemyAnchor);
+    }
+
+    if (enemy.summonCooldown > 0) enemy.summonCooldown -= 1;
+
+    if (enemy.beefTargetUid && enemy.statuses.stunned <= 0 && Math.random() < 0.25) {
+      const rival = state.enemies.find((e) => e.uid === enemy.beefTargetUid && e.hp > 0 && e !== enemy);
+      if (rival) {
+        const rIdx = state.enemies.indexOf(rival);
+        const rName = (ENEMY_TYPES[rival.typeId] && ENEMY_TYPES[rival.typeId].name) || rival.typeId;
+        const bDmg = damageEnemy(rival, randomInt(3, 5), true);
+        setEnemyDialog(enemy, ENEMY_REACTIONS.beefSlap || ["oops!"], false, getDialogueCtx(activePlayer() || viewedPlayer(), enemy, { other: rName }), true);
+        spawnFloatText(`BEEF -${bDmg}`, "fp-warn", true, { kind: "enemy", idx: rIdx });
+        log(`${tmpl.name || enemy.typeId} petty-slapped ${rName} for ${bDmg} dmg during beef!`);
+        syncOnline();
+        render();
+        await waitMs(320);
+        if (g !== runGen) return;
+      }
+    }
+
+    if (getEnemyVariants(enemy).includes("armored")) {
+      enemy.block += 4;
+      spawnFloatText("+4 ARMOR", "fp-blk", true, enemyAnchor);
+    }
+
     if (enemy.statuses.poisoned > 0) {
       damageEnemy(enemy, 2, true, null, "poison", "poison");
+      const vdTotal = battlePlayers().reduce((s, pl) => s + countRelic(pl, "voodoo_doll"), 0);
+      if (vdTotal > 0) {
+        const others = livingEnemies().filter((o) => o !== enemy);
+        if (others.length > 0) {
+          const splash = randomFrom(others);
+          damageEnemy(splash, 2 * vdTotal, true, null, "poison", "poison");
+          spawnFloatText(`VOODOO -${2 * vdTotal}`, "fp-heal", true, { kind: "enemy", idx: state.enemies.indexOf(splash) });
+        }
+      }
       enemy.statuses.poisoned -= 1;
       playSfx("poison");
       spawnFloatText("-2 PSN", "fp-heal", true, enemyAnchor);
@@ -5202,7 +6613,7 @@ async function runEnemyPhase() {
       }
     }
 
-    for (const p of livingPlayers()) {
+    for (const p of battlePlayers()) {
       for (let a = 0; a < enemy.attacksPerPlayer; a++) {
         if (g !== runGen) return;
         if (enemy.hp <= 0 || p.hp <= 0 || p.disconnected) break;
@@ -5273,7 +6684,12 @@ async function runEnemyPhase() {
 
         if (tmpl.hitChance && Math.random() >= tmpl.hitChance) {
           recordEnemyAction(enemy, "missed", p.name);
-          setEnemyRawDialog(enemy, "*whiff*", false, true);
+          enemy._lastDialog = { kind: "whiff", ts: Date.now() };
+          if (ENEMY_REACTIONS.newSystems && ENEMY_REACTIONS.newSystems.whiffShame) {
+            setEnemyDialog(enemy, ENEMY_REACTIONS.newSystems.whiffShame, false, getDialogueCtx(p, enemy), true);
+          } else {
+            setEnemyRawDialog(enemy, "*whiff*", false, true);
+          }
           spawnFloatText("MISS!", "fp-info", true, { kind: "player" });
           extraEvents.push(`${tmpl.name || enemy.typeId} missed ${p.name}`);
           log(`${tmpl.name || enemy.typeId} missed ${p.name}`, { kind: "enemy", enemyType: enemy.typeId, actor: tmpl.name || enemy.typeId });
@@ -5318,7 +6734,7 @@ async function runEnemyPhase() {
             if (ENEMY_REACTIONS.merchantSpecial) {
               setEnemyDialog(enemy, ENEMY_REACTIONS.merchantSpecial.shootBlue, false, getDialogueCtx(p, enemy), true);
             }
-            livingPlayers().forEach((pl) => {
+            battlePlayers().forEach((pl) => {
               const god = hasRelic(pl, "god_mode");
               const blk = god ? blueDmg : Math.min(pl.block, blueDmg);
               const unblk = god ? 0 : blueDmg - blk;
@@ -5378,8 +6794,12 @@ async function runEnemyPhase() {
           await waitMs(460);
           if (g !== runGen) return;
           enemy.attackingNow = false;
-          if (livingPlayers().length === 0) {
-            playSfx("trombone");
+          if (battlePlayers().length === 0) {
+            if (livingPlayers().length > 0) {
+              endMerchantFightToMap("THE MERCHANT KNOCKED OUT THE ATTACKER(S)!");
+              return;
+            }
+            playSfx("lose");
             state.gameOver = { title: "cleaned up on aisle 4", subtitle: `the coles merchant got u on wave ${state.wave}` };
             if (net.mode === "solo" && typeof clearLocalSave === "function") clearLocalSave();
             syncOnline();
@@ -5388,6 +6808,98 @@ async function runEnemyPhase() {
             return;
           }
           continue;
+        }
+
+        if (move.summonType) {
+          if (livingEnemies().length < 3) {
+            const minion = createEnemy(move.summonType, state.enemies.length, Math.max(1, state.fightsWon + 1), "fight");
+            minion.isSummoned = true;
+            if (ENEMY_REACTIONS.newSystems && ENEMY_REACTIONS.newSystems.minionArrives) {
+              setEnemyDialog(minion, ENEMY_REACTIONS.newSystems.minionArrives, false, getDialogueCtx(activePlayer() || viewedPlayer(), minion), true);
+            }
+            state.enemies.push(minion);
+            enemy.summonCooldown = 3;
+            setEnemyRawDialog(enemy, move.line, false, true);
+            playSfx("honk");
+            spawnFloatText("BACKUP!", "fp-warn", true, enemyAnchor);
+            log(`${tmpl.name || enemy.typeId} summoned a ${ENEMY_TYPES[move.summonType].name}!`, { kind: "enemy", enemyType: enemy.typeId, actor: tmpl.name });
+          } else {
+            enemy.block += 6;
+            log(`${tmpl.name || enemy.typeId} tried calling backup (arena full, +6 blk)`);
+          }
+          syncOnline();
+          render();
+          await waitMs(380);
+          enemy.attackingNow = false;
+          break;
+        }
+
+        if (move.gsForgeReload) {
+          enemy.magNormal = Math.min(30, (enemy.magNormal || 0) + 6);
+          enemy.magBlue = Math.min(3, (enemy.magBlue || 0) + 1);
+          const blkGain = 60 + (enemy.level - 1) * 20;
+          enemy.block += blkGain;
+          playSfx("reload");
+          spawnFloatText(`+6N/+1B • +${blkGain} BLK`, "fp-warn", true, enemyAnchor);
+          if (ENEMY_REACTIONS.gunsmithSpecial) setEnemyDialog(enemy, ENEMY_REACTIONS.gunsmithSpecial.reload, false, getDialogueCtx(p, enemy), true);
+          log(`THE GUNSMITH reloaded [${enemy.magNormal}N/${enemy.magBlue}B] & gained +${blkGain} blk!`);
+          syncOnline();
+          render();
+          await waitMs(400);
+          enemy.attackingNow = false;
+          continue;
+        }
+
+        if (move.gsMagBurst || move.gsBlueRain) {
+          const shots = move.gsMagBurst ? 3 : 1;
+          if (move.gsBlueRain) enemy.magBlue = Math.min(3, (enemy.magBlue || 0) + 1);
+          for (let s = 0; s < shots; s++) {
+            const total = (enemy.magNormal || 0) + (enemy.magBlue || 0);
+            if (total <= 0) {
+              enemy.magNormal = 6;
+              playSfx("reload");
+              break;
+            }
+            const isBlue = move.gsBlueRain || Math.random() < (enemy.magBlue || 0) / total;
+            if (isBlue && enemy.magBlue > 0) enemy.magBlue -= 1;
+            else enemy.magNormal = Math.max(0, enemy.magNormal - 1);
+            let sDmg = (isBlue ? 32 : 22) + (enemy.level - 1) * 6 + enemy.statuses.annoyedAtk;
+            if (enemy.doubleNextAttack) { sDmg *= 2; enemy.doubleNextAttack = false; }
+            const targets = isBlue ? battlePlayers() : [p];
+            targets.forEach((pl) => {
+              const god = hasRelic(pl, "god_mode");
+              const blk = god ? sDmg : Math.min(pl.block, sDmg);
+              const unblk = god ? 0 : sDmg - blk;
+              if (!god) { pl.block -= blk; pl.hp = Math.max(0, pl.hp - unblk); if (unblk > 0) pl.tookUnblockedDmgThisFight = true; }
+              playerTotals[pl.name].dmg += unblk;
+              playerTotals[pl.name].blocked += blk;
+              playerTotals[pl.name].touched = true;
+            });
+            playSfx("bang");
+            triggerScreenFx(isBlue ? "fx-blue-bang" : "fx-bang", "screen-shake-hard");
+            spawnFloatText(isBlue ? `BLUE -${sDmg} ALL!` : `-${sDmg}`, isBlue ? "fp-blk" : "fp-dmg", true, { kind: "player" });
+            syncOnline();
+            render();
+            await waitMs(220);
+          }
+          if (ENEMY_REACTIONS.gunsmithSpecial) {
+            setEnemyDialog(enemy, move.gsBlueRain ? ENEMY_REACTIONS.gunsmithSpecial.blueBarrage : ENEMY_REACTIONS.gunsmithSpecial.magDump, false, getDialogueCtx(p, enemy), true);
+          }
+          enemy.attackingNow = false;
+          if (battlePlayers().length === 0) {
+            if (livingPlayers().length > 0) { endMerchantFightToMap("THE GUNSMITH WIPED THE ATTACKERS!"); return; }
+            playSfx("lose");
+            state.gameOver = { title: "forged into scrap", subtitle: `the gunsmith smoked u on wave ${state.wave}` };
+            syncOnline();
+            render();
+            syncModalsFromState();
+            return;
+          }
+          continue;
+        }
+
+        if (move.gsAnvilSlam) {
+          p.block = Math.floor(p.block * 0.5);
         }
 
         if (move.cryptoGamble) {
@@ -5422,6 +6934,8 @@ async function runEnemyPhase() {
           : enemy.level - 1 + (enemy.rank === "boss" ? 1 : 0);
         let rawDmg = move.isTaxBill
           ? move.base + lvlBonus + Math.floor(countNonGunCards(p) / 3)
+          : move.isSinsBill
+          ? move.base + lvlBonus + Math.min(20, Math.floor(((state.reputation && state.reputation.kills) || 0) / 3))
           : move.dmg !== undefined && !move.stun
           ? move.dmg
           : randomInt(move.min, move.max) + lvlBonus;
@@ -5436,10 +6950,22 @@ async function runEnemyPhase() {
           }
         }
 
-        rawDmg += enemy.statuses.annoyedAtk;
+        rawDmg += enemy.statuses.annoyedAtk + (state.stageAnomaly === "tax_season" ? 1 : 0);
         if (enemy.doubleNextAttack) {
           rawDmg *= 2;
           enemy.doubleNextAttack = false;
+        }
+
+        if (p.evadeCharges > 0 && rawDmg > 0) {
+          p.evadeCharges -= 1;
+          playSfx("yeet");
+          spawnFloatText("HORSESHOE DODGE!", "fp-info", true, { kind: "player" });
+          log(`${p.name}'s Rusty Horseshoe dodged the attack!`);
+          syncOnline();
+          render();
+          await waitMs(320);
+          enemy.attackingNow = false;
+          continue;
         }
 
         const god = hasRelic(p, "god_mode");
@@ -5459,6 +6985,9 @@ async function runEnemyPhase() {
         }
         if (move.selfBlock) enemy.block += move.selfBlock;
         if (move.selfHeal) enemy.hp = Math.min(enemy.maxHp, enemy.hp + move.selfHeal);
+        if (move.healTeam) {
+          livingEnemies().forEach((al) => { al.hp = Math.min(al.maxHp, al.hp + move.healTeam); });
+        }
         if (move.addCurse) {
           p.discardPile.push(makeCard(move.addCurse, 1));
           extraEvents.push(`${p.name} got ${CARD_LIBRARY[move.addCurse].name}!`);
@@ -5469,6 +6998,10 @@ async function runEnemyPhase() {
           if (hasToxicVar) {
             p.statuses.poisoned += 1;
             extraEvents.push(`${p.name} poisoned by toxic enemy`);
+          }
+          if (enVars.includes("cursed")) {
+            p.discardPile.push(makeCard("parking_ticket", 1));
+            extraEvents.push(`${p.name} cursed with a parking ticket!`);
           }
           if (move.poison) {
             p.statuses.poisoned += move.poison;
@@ -5484,7 +7017,7 @@ async function runEnemyPhase() {
           }
         }
 
-        if (move.embarrass && !isImmuneToControl(p)) {
+        if (move.embarrass && !isImmuneToControl(p) && !hasRelic(p, "halo_ring")) {
           p.statuses.embarrassed = 1;
           p.block = Math.max(0, p.block - 1);
           extraEvents.push(`${p.name} embarrassed`);
@@ -5517,7 +7050,11 @@ async function runEnemyPhase() {
         if (god) {
           playSfx("block");
           spawnFloatText("PLOT ARMOR!", "fp-blk", true, { kind: "player" });
-          recordRelicTrigger("god_mode", p, 0.75);
+          if (isLiteralGodPlayer(p) && enemy.typeId !== "boss_merchant" && enemy.typeId !== "boss_gunsmith" && enemy.typeId !== "boss_god" && ENEMY_REACTIONS.literalGodMoments && ENEMY_REACTIONS.literalGodMoments.takeZeroDmg && Math.random() < 0.7) {
+            setEnemyDialog(enemy, ENEMY_REACTIONS.literalGodMoments.takeZeroDmg, false, getDialogueCtx(p, enemy), true);
+          } else {
+            recordRelicTrigger("god_mode", p, 0.75);
+          }
         } else if (gotStunned) {
           playSfx("stun");
           triggerScreenFx("fx-stun", "screen-shake");
@@ -5540,8 +7077,12 @@ async function runEnemyPhase() {
         if (g !== runGen) return;
         enemy.attackingNow = false;
 
-        if (livingPlayers().length === 0) {
-          playSfx("trombone");
+        if (battlePlayers().length === 0) {
+          if (state.isMerchantFight && livingPlayers().length > 0) {
+            endMerchantFightToMap("THE MERCHANT KNOCKED OUT THE ATTACKER(S)!");
+            return;
+          }
+          playSfx("lose");
           state.gameOver = { title: "u died lol", subtitle: `u made it to wave ${state.wave}` };
           if (net.mode === "solo" && typeof clearLocalSave === "function") clearLocalSave();
           syncOnline();
@@ -5573,8 +7114,12 @@ async function runEnemyPhase() {
   const combined = [...logParts, ...extraEvents];
   if (combined.length > 0) log(combined.join(" | "), { kind: "sys" });
 
-  if (livingPlayers().length === 0) {
-    playSfx("trombone");
+  if (battlePlayers().length === 0) {
+    if (state.isMerchantFight && livingPlayers().length > 0) {
+      endMerchantFightToMap("THE MERCHANT KNOCKED OUT THE ATTACKER(S)!");
+      return;
+    }
+    playSfx("lose");
     state.gameOver = { title: "u died lol", subtitle: `u made it to wave ${state.wave}` };
     if (net.mode === "solo" && typeof clearLocalSave === "function") clearLocalSave();
     syncOnline();
@@ -5591,7 +7136,13 @@ async function runEnemyPhase() {
   }
 
   state.enemies.forEach((e) => { if (e.hp > 0) rollEnemyMoves(e); });
-  state.activePlayerIdx = state.players.findIndex((p) => p.hp > 0 && !p.disconnected);
+  const nextTurnIdx = state.players.findIndex(
+    (p, idx) =>
+      p.hp > 0 &&
+      !p.disconnected &&
+      (!state.isMerchantFight || !Array.isArray(state.merchantParticipants) || state.merchantParticipants.includes(idx))
+  );
+  state.activePlayerIdx = nextTurnIdx === -1 ? 0 : nextTurnIdx;
   beginPlayerTurn();
 }
 
@@ -5652,8 +7203,12 @@ function useEnemyStolenCard(enemy, cardObj, targetPlayer, extraEvents) {
 }
 
 function checkPlayersDead() {
-  if (livingPlayers().length === 0) {
-    playSfx("trombone");
+  if (battlePlayers().length === 0) {
+    if (state.isMerchantFight && livingPlayers().length > 0) {
+      endMerchantFightToMap("THE MERCHANT KNOCKED OUT THE ATTACKER(S)!");
+      return;
+    }
+    playSfx("lose");
     state.gameOver = { title: "u died lol", subtitle: `u made it to wave ${state.wave}` };
     if (net.mode === "solo" && typeof clearLocalSave === "function") clearLocalSave();
     syncOnline();
@@ -5673,8 +7228,14 @@ function checkBattleEnd() {
     state.fightsWon += 1;
     playSfx("win");
 
-    const wasMerchant = Boolean(state.isMerchantFight || state.enemies.some((e) => e.typeId === "boss_merchant"));
+    const wasGunsmith = Boolean(state.isGunsmithFight || state.enemies.some((e) => e.typeId === "boss_gunsmith"));
+    const wasMerchant = !wasGunsmith && Boolean(state.isMerchantFight || state.enemies.some((e) => e.typeId === "boss_merchant"));
+    const merchantEligible = (wasMerchant || wasGunsmith) && Array.isArray(state.merchantParticipants) ? [...state.merchantParticipants] : null;
     state.isMerchantFight = false;
+    state.isGunsmithFight = false;
+    state.merchantParticipants = null;
+    state.merchantSpectators = {};
+    state.lastRelicEligible = merchantEligible;
 
     let variantBonusBux = 0;
     state.enemies.forEach((e) => {
@@ -5684,35 +7245,66 @@ function checkBattleEnd() {
       });
     });
 
-    const baseBux =
-      (wasMerchant
+    const riskMult = wasMerchant ? 1 : state.nodeRisk === "hard" ? 1.45 : state.nodeRisk === "easy" ? 0.85 : 1;
+    const rawBaseBux =
+      (wasGunsmith
+        ? 2500
+        : wasMerchant
         ? 500
         : state.nodeType === "boss"
         ? randomInt(75, 100)
         : state.nodeType === "elite"
         ? randomInt(45, 60)
         : randomInt(25, 35)) + variantBonusBux;
+    const anomCoinMult = state.stageAnomaly === "inflation" ? 1.35 : 1;
+    const loopCoinMult = 1 + Math.max(0, (getActInfo(state.wave || 1).loop || 1) - 1) * 0.35;
+    const baseBux = Math.round(rawBaseBux * riskMult * anomCoinMult * loopCoinMult);
 
     const bonusNotes = [];
     state.lastRelicsGained = [];
-    state.players.forEach((p) => {
+    state.players.forEach((p, idx) => {
       if (p.disconnected) return;
+      if (merchantEligible && !merchantEligible.includes(idx)) return;
+      if (wasMerchant) state.merchantDefeated = true;
+      if (wasGunsmith) {
+        state.gunsmithDefeated = true;
+        ensurePlayerGuns(p).push(createGun({ hasMag: true, grip: true, maxBullets: 30, maxBlue: 3, magNormal: 15, magBlue: 2 }));
+        syncLegacyGunFields(p);
+      }
+      const maxHpGain =
+        (wasGunsmith ? 40 : wasMerchant ? 20 : state.nodeType === "boss" ? 8 : state.nodeType === "elite" ? 3 : 0) +
+        5 * countRelic(p, "gym_membership");
+      if (maxHpGain > 0) {
+        p.maxHp += maxHpGain;
+        bonusNotes.push(`${p.name} +${maxHpGain} MaxHP`);
+      }
       if (p.hp <= 0) {
         p.hp = Math.ceil(p.maxHp * 0.4);
       } else {
         const before = p.hp;
-        p.hp = Math.min(p.maxHp, before + (wasMerchant ? p.maxHp : 8 + (hasRelic(p, "bandaid_box") ? 5 : 0)));
+        const healGain = wasMerchant || wasGunsmith
+          ? p.maxHp
+          : 8 +
+            maxHpGain +
+            5 * countRelic(p, "bandaid_box") +
+            10 * countRelic(p, "angel_wings") +
+            15 * countRelic(p, "loyalty_platinum") +
+            20 * countRelic(p, "protein_bucket");
+        p.hp = Math.min(p.maxHp, before + healGain);
       }
-      const mult = hasRelic(p, "lucky_coin") ? 1.3 : 1;
+      const mult = 1 + 0.3 * countRelic(p, "lucky_coin") + 0.4 * countRelic(p, "hell_credit");
       let earned = Math.round(baseBux * mult);
-      if (hasRelic(p, "piggy_bank") && !p.tookUnblockedDmgThisFight) {
-        earned += 25;
-        bonusNotes.push(`${p.name} +25$ piggy bank`);
+      const pbCnt = countRelic(p, "piggy_bank");
+      if (pbCnt > 0 && !p.tookUnblockedDmgThisFight) {
+        earned += 25 * pbCnt;
+        bonusNotes.push(`${p.name} +${25 * pbCnt}$ piggy bank`);
       }
-      p.bux += earned;
-      if (wasMerchant) {
-        const bonusRel = giveRandomRelic(p, true);
-        if (bonusRel) state.lastRelicsGained.push({ playerName: p.name, relicId: bonusRel.id });
+      p.bux += earned + 25 * countRelic(p, "black_credit_card");
+      const ctCnt = countRelic(p, "coles_trolley_pass");
+      for (let ti = 0; ti < ctCnt && p.masterDeck.length > 0; ti++) {
+        const upT = randomFrom(p.masterDeck);
+        upT.level += 1;
+        bonusNotes.push(`${p.name} trolley upgrade: ${CARD_LIBRARY[upT.id].name} +1!`);
       }
       if (p.classId === "goofball" && state.fightsWon % 3 === 0 && p.masterDeck.length > 0) {
         const up = randomFrom(p.masterDeck);
@@ -5734,8 +7326,12 @@ function checkBattleEnd() {
     const g = runGen;
     setTimeout(() => {
       if (g !== runGen) return;
-      if (wasMerchant || state.nodeType === "elite" || state.nodeType === "boss") {
-        startRelicQueue(0, wasMerchant || state.nodeType === "boss");
+      if (wasGunsmith) {
+        startRelicQueue(0, true, false, true);
+      } else if (wasMerchant) {
+        startRelicQueue(0, true, true, false);
+      } else if (state.nodeType === "elite" || state.nodeType === "boss") {
+        startRelicQueue(0, state.nodeType === "boss", false);
       } else {
         startRewardQueue(0);
       }
@@ -5758,7 +7354,7 @@ function buildStatusTags(statuses, extra = {}) {
 
   if (statuses.stunned > 0) add("st-stun", `stun ${statuses.stunned}`, `stunned: skips next ${statuses.stunned} turn(s). stackable.`);
   if (statuses.poisoned > 0) add("st-poison", `psn ${statuses.poisoned}`, `poisoned: takes 2 dmg at the start of each turn for ${statuses.poisoned} turn(s). stackable.`);
-  if (statuses.annoyed > 0) add("st-annoyed", `annoyed ${statuses.annoyed} (+${statuses.annoyedAtk})`, `annoyed: gains +1 atk each turn while active (currently +${statuses.annoyedAtk} atk, ${statuses.annoyed} turn(s) left). stackable.`);
+  if (statuses.annoyed > 0) add("st-annoyed", `annoyed ${fmtBigNum(statuses.annoyed)} (+${fmtBigNum(statuses.annoyedAtk)})`, `annoyed: gains +1 atk each turn while active (currently +${statuses.annoyedAtk.toLocaleString()} atk, ${statuses.annoyed.toLocaleString()} turn(s) left). stackable.`);
   if (statuses.embarrassed > 0) add("st-embarrassed", "embarrassed", "embarrassed: -1 atk (or +3 atk for Drunkard!) & -1 block gained for 1 turn.");
   if (statuses.oiled > 0) add("st-oiled", `oiled ${statuses.oiled}`, `oiled: slippery! takes bonus dmg from every hit for ${statuses.oiled} turn(s). stackable.`);
   if (extra.evade > 0) add("st-evade", `evade ${extra.evade}`, "dodges the next regular attack hit this turn!");
@@ -5803,12 +7399,54 @@ function previewHoverTarget(cardObj, playerRef) {
   }
 }
 
+function highlightCardKeywords(html) {
+  return String(html || "")
+    .replace(/\b(stun(?:ned)?|STUN)\b/g, '<span class="kw-stun">$1</span>')
+    .replace(/\b(poison(?:ed)?|POISON|psn)\b/gi, '<span class="kw-psn">$1</span>')
+    .replace(/\b(oiled?|OIL|IGNITE)\b/gi, '<span class="kw-oil">$1</span>')
+    .replace(/\b(vanishes?|VANISH)\b/gi, '<span class="kw-vanish">$1</span>')
+    .replace(/\b(POWER)\b/g, '<span class="kw-power">$1</span>')
+    .replace(/\b(CURSE)\b/g, '<span class="kw-curse">$1</span>')
+    .replace(/\b(embarrassed)\b/gi, '<span class="kw-emb">$1</span>')
+    .replace(/\b(annoyed)\b/gi, '<span class="kw-annoy">$1</span>');
+}
+
+function buildCardBadges(cardObj, p, isModalCard = false) {
+  const def = CARD_LIBRARY[cardObj.id];
+  if (!def) return [];
+  const lvl = cardObj.level || 1;
+  const target = isModalCard ? null : getTargetEnemy();
+  const badges = [];
+  if (def.damage) {
+    const stat = previewAtk(p, def.damage * lvl, target, isModalCard);
+    badges.push({ cls: "cmb-dmg", text: `${stat.val}${def.aoe ? " ALL" : ""} DMG` });
+  }
+  if (def.block) {
+    const stat = previewBlk(p, def.block * lvl, isModalCard);
+    badges.push({ cls: "cmb-blk", text: `${stat.val} BLK` });
+  }
+  if (def.heal) badges.push({ cls: "cmb-heal", text: `+${def.heal * lvl} HP` });
+  if (def.power) badges.push({ cls: "cmb-pwr", text: "PWR" });
+  if (def.vanish && !def.power && !def.curse) badges.push({ cls: "cmb-vanish", text: "VANISH" });
+  if (def.curse) badges.push({ cls: "cmb-curse", text: "CURSE" });
+  if (["taser", "flashbang", "bald"].includes(cardObj.id)) badges.push({ cls: "cmb-stun", text: "STUN" });
+  if (["poison", "curse_of_ra", "biohazard"].includes(cardObj.id)) badges.push({ cls: "cmb-psn", text: "PSN" });
+  if (cardObj.id === "oilrina") badges.push({ cls: "cmb-oil", text: "OIL" });
+  return badges.slice(0, 2);
+}
+
+function getSupportTipHint() {
+  return net.mode === "solo"
+    ? '<div class="tip-hint">Click: use on self • Shift+Click: target enemy/options</div>'
+    : '<div class="tip-hint">Click: pick ally or enemy</div>';
+}
+
 function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, playerRef = null, arcY = 0) {
   const p = playerRef || viewedPlayer();
   const def = CARD_LIBRARY[cardObj.id];
   const lvl = cardObj.level || 1;
   const plus = lvl > 1 ? ` +${lvl - 1}` : "";
-  const descHtml = getCardDesc(cardObj, p, isModalCard, true);
+  const descHtml = highlightCardKeywords(getCardDesc(cardObj, p, isModalCard, true));
   const cost = isModalCard ? def.cost : getEffectiveCardCost(p, cardObj);
   const watchingOther = !isModalCard && net.mode !== "solo" && displayedPlayerIdx() !== net.myPlayerIdx;
 
@@ -5822,23 +7460,38 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
   if (def.rarity === "rare") div.classList.add("rarity-rare");
   if (def.curse) div.classList.add("card-curse");
   if (def.power) div.classList.add("card-power");
+  if (!isModalCard && isLiteralGodPlayer(p)) div.classList.add("is-god-card");
 
   const cantAfford = !isModalCard && p.energy < cost;
-  const gunSpent = !isModalCard && cardObj.id === "gun" && p.gunFiredThisTurn && !hasRelic(p, "instaloader");
+  const cardGun = (cardObj.id === "gun" || cardObj.id === "gun_mag") ? getGunForCard(p, cardObj) : null;
+  const gunSpent = !isModalCard && cardObj.id === "gun" && cardGun && cardGun.firedThisTurn && !hasRelic(p, "instaloader") && !hasRelic(p, "dual_wield_god");
+  const gunsList = ensurePlayerGuns(p);
+  const ammoBlocked =
+    !isModalCard &&
+    (cardObj.id === "gun_ammo" || cardObj.id === "gun_ammo_blue") &&
+    (gunsList.length === 0 ||
+      !gunsList.some((g) => {
+        const isBlue = cardObj.id === "gun_ammo_blue";
+        if (g.hasMag) return isBlue ? g.magBlue < g.maxBlue : g.magNormal < g.maxBullets;
+        if (isBlue) return g.bluePositions.length < g.maxBlue && g.bullets < 6;
+        return g.bullets < 6;
+      }));
   const notTurn = !isModalCard && !isMyTurn();
   if (notTurn) {
     div.classList.add("not-your-turn");
-  } else if (cantAfford || gunSpent) {
+  } else if (cantAfford || gunSpent || ammoBlocked) {
     div.classList.add("unplayable");
   } else if (!isModalCard && !watchingOther) {
     div.classList.add("playable");
   }
   if (watchingOther) div.classList.add("view-only");
 
+  const plusStr = lvl > 1 ? ` +${fmtBigNum(lvl - 1)}` : "";
   if (lvl > 1) {
+    div.classList.add("has-tape");
     const tapeTag = document.createElement("div");
     tapeTag.className = "card-upgrade-tape";
-    tapeTag.textContent = `TAPED +${lvl - 1}`;
+    tapeTag.textContent = `TAPED +${fmtBigNum(lvl - 1)}`;
     div.appendChild(tapeTag);
   }
 
@@ -5848,30 +7501,62 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
   floatCost.textContent = cost;
   div.appendChild(floatCost);
 
+  if (!isModalCard) {
+    const miniBadges = buildCardBadges(cardObj, p, false);
+    if (miniBadges.length > 0) {
+      const strip = document.createElement("div");
+      strip.className = "card-mini-badges";
+      miniBadges.forEach((b) => {
+        const pill = document.createElement("span");
+        pill.className = `cmb-pill ${b.cls}`;
+        pill.textContent = b.text;
+        strip.appendChild(pill);
+      });
+      div.appendChild(strip);
+    }
+  }
+
   const nameTape = document.createElement("div");
   nameTape.className = "card-name-tape";
-  nameTape.textContent = cardObj.id === "gun" ? `GUN (${p.gunBullets}/6)` : `${def.name}${plus}`;
+  nameTape.textContent =
+    cardObj.id === "gun" && cardGun
+      ? cardGun.hasMag
+        ? `GUN (MAG ${cardGun.magNormal}/${cardGun.magBlue}B)`
+        : `GUN (${cardGun.bullets}/6${cardGun.bluePositions.length ? ` • ${cardGun.bluePositions.length}B` : ""})`
+      : cardObj.id === "gun_mag" && cardGun
+      ? `MAG ${cardGun.magNormal}N/${cardGun.magBlue}B`
+      : `${def.name}${plusStr}`;
   div.appendChild(nameTape);
 
+  const supportHint = !isModalCard && SUPPORT_CARD_IDS.has(cardObj.id) ? getSupportTipHint() : "";
   const tooltip = document.createElement("div");
   tooltip.className = "card-tooltip";
-  tooltip.innerHTML = `<strong>${def.name}${plus}</strong>${descHtml}`;
+  tooltip.innerHTML = `<strong>${escapeHtml(def.name)}${plusStr}</strong>${descHtml}${supportHint}`;
   div.appendChild(tooltip);
 
-  const imgPath = def.getImage ? def.getImage(p) : def.image;
+  const imgPath = def.getImage ? def.getImage(p, cardObj) : def.image;
   if (imgPath) {
-    const imgClip = document.createElement("div");
-    imgClip.className = "card-img-clip";
-    const fullImg = document.createElement("img");
-    fullImg.className = "card-full-img";
-    fullImg.alt = def.name;
-    imgClip.appendChild(fullImg);
-    div.appendChild(imgClip);
-    loadArt(imgPath, (workingUrl) => {
-      fullImg.src = workingUrl;
-      div.classList.add("has-full-art");
-    });
-    div._boundArtPath = imgPath;
+    const webpUrl = toWebpPath(imgPath);
+    if (!missingImages.has(webpUrl)) {
+      const imgClip = document.createElement("div");
+      imgClip.className = "card-img-clip";
+      const fullImg = document.createElement("img");
+      fullImg.className = "card-full-img";
+      fullImg.alt = def.name;
+      fullImg.decoding = "sync";
+      imgClip.appendChild(fullImg);
+      div.appendChild(imgClip);
+      if (resolvedImages.has(webpUrl)) {
+        fullImg.src = resolvedImages.get(webpUrl);
+        div.classList.add("has-full-art");
+      } else {
+        loadArt(imgPath, (blobUrl) => {
+          fullImg.src = blobUrl;
+          div.classList.add("has-full-art");
+        });
+      }
+      div._boundArtPath = imgPath;
+    }
   }
 
   const fallbackBody = document.createElement("div");
@@ -5894,7 +7579,7 @@ function buildCardElement(cardObj, handIndex, isModalCard = false, tiltDeg = 0, 
   }
 
   if (!isModalCard && !watchingOther) {
-    div.onclick = () => playCard(handIndex);
+    div.onclick = (e) => playCard(handIndex, e);
     div.onmouseenter = () => {
       emitHover({ scope: "hand", cardId: cardObj.id, level: lvl, index: handIndex });
       previewHoverTarget(cardObj, p);
@@ -5918,9 +7603,11 @@ function refreshHandCardTexts() {
     const def = CARD_LIBRARY[cardObj.id];
     const lvl = cardObj.level || 1;
     const plus = lvl > 1 ? ` +${lvl - 1}` : "";
-    const descHtml = getCardDesc(cardObj, p, false, true);
+    const descHtml = highlightCardKeywords(getCardDesc(cardObj, p, false, true));
+    const supportHint = SUPPORT_CARD_IDS.has(cardObj.id) ? getSupportTipHint() : "";
     const tip = div.querySelector(".card-tooltip");
-    if (tip) tip.innerHTML = `<strong>${def.name}${plus}</strong>${descHtml}`;
+    const plusShort = lvl > 1 ? ` +${fmtBigNum(lvl - 1)}` : "";
+    if (tip) tip.innerHTML = `<strong>${escapeHtml(def.name)}${plusShort}</strong>${descHtml}${supportHint}`;
     const desc = div.querySelector(".card-desc");
     if (desc) desc.innerHTML = descHtml;
     if (cardObj.id === "gun") {
@@ -5943,14 +7630,117 @@ function updateEnemyTargetClasses() {
 
 function renderEnemies() {
   getTargetEnemy();
-  els.enemiesRow.innerHTML = "";
   const count = state.enemies.length;
   const multi = livingEnemies().length > 1;
-  const es = count <= 3 ? 1 : count === 4 ? 0.86 : count === 5 ? 0.74 : count === 6 ? 0.64 : 0.54;
+  const countEs = count <= 3 ? 1 : count === 4 ? 0.86 : count === 5 ? 0.74 : count === 6 ? 0.64 : 0.54;
+  const arenaEl = els.enemiesRow.parentElement;
+  let fitEs = 1;
+  if (arenaEl && arenaEl.clientHeight > 0) {
+    const cs = window.getComputedStyle(arenaEl);
+    const padT = parseFloat(cs.paddingTop) || 0;
+    const padB = parseFloat(cs.paddingBottom) || 0;
+    const availH = Math.max(180, arenaEl.clientHeight - padT - padB - 8);
+    const maxDiag = state.enemies.reduce((m, en) => Math.max(m, String(en.dialog || "").length), 0);
+    const estFullH = maxDiag > 50 ? 415 : 382;
+    fitEs = Math.max(0.56, Math.min(1, availH / estFullH));
+  }
+  const es = Number(Math.min(countEs, fitEs).toFixed(3));
   els.enemiesRow.style.setProperty("--es", String(es));
   els.enemiesRow.classList.toggle("many-enemies", count >= 7);
 
+  const existingByUid = new Map();
+  Array.from(els.enemiesRow.children).forEach((ch) => {
+    if (ch.dataset && ch.dataset.enemyUid) existingByUid.set(ch.dataset.enemyUid, ch);
+  });
+  const desiredUnits = [];
+
   state.enemies.forEach((enemy, idx) => {
+    const uidKey = String(enemy.uid);
+    const eKey = `${toWebpPath(enemy.image)}|${enemy.hp <= 0 ? 1 : 0}`;
+    const prevUnit = existingByUid.get(uidKey);
+    if (prevUnit && prevUnit._boundEKey === eKey) {
+      const tmpl = ENEMY_TYPES[enemy.typeId] || { name: enemy.typeId, emoji: "💀", trait: "" };
+      const isMerch = enemy.typeId === "boss_merchant";
+      prevUnit.classList.toggle("dead", enemy.hp <= 0);
+      prevUnit.classList.toggle("is-boss", enemy.rank === "boss");
+      prevUnit.classList.toggle("targeted", multi && idx === state.targetEnemyIdx && enemy.hp > 0);
+      prevUnit.onclick = () => {
+        if (enemy.hp > 0) {
+          state.targetEnemyIdx = idx;
+          updateEnemyTargetClasses();
+        }
+      };
+      prevUnit.onmouseenter = () => onHoverEnemyReaction(idx);
+
+      const hpFill = prevUnit.querySelector(".enemy-hp-fill");
+      const hpText = prevUnit.querySelector(".enemy-hp-text");
+      if (hpFill) hpFill.style.width = `${Math.max(0, (enemy.hp / Math.max(1, enemy.maxHp)) * 100)}%`;
+      if (hpText) hpText.textContent = `${fmtBigNum(enemy.hp)} / ${fmtBigNum(enemy.maxHp)}`;
+
+      const topBars = prevUnit.querySelector(".enemy-top-bars");
+      if (topBars) {
+        let blkEl = topBars.querySelector(".enemy-blk-badge");
+        if (enemy.block > 0) {
+          if (!blkEl) {
+            blkEl = document.createElement("div");
+            blkEl.className = "enemy-blk-badge";
+            topBars.appendChild(blkEl);
+          }
+          blkEl.textContent = `BLK ${enemy.block}`;
+        } else if (blkEl) {
+          blkEl.remove();
+        }
+      }
+
+      const pkTag = prevUnit.querySelector(".enemy-pocket-tag");
+      if (pkTag && isMerch && enemy.hp > 0) {
+        pkTag.firstChild.textContent = `🔫 ${enemy.gunBullets || 0}/6 • ∞ AMMO`;
+      } else if (pkTag && enemy.cards && enemy.cards.length > 0 && enemy.hp > 0) {
+        pkTag.firstChild.textContent = `🃏 x${enemy.cards.length}`;
+      }
+
+      const stFrag = buildStatusTags(enemy.statuses, {
+        doubleNextAttack: enemy.doubleNextAttack,
+        fakeBillTimers: enemy.fakeBillTimers,
+        evade: enemy.evade || 0
+      });
+      let stStrip = prevUnit.querySelector(".status-strip");
+      if (stFrag.childNodes.length > 0) {
+        if (!stStrip) {
+          stStrip = document.createElement("div");
+          stStrip.className = "status-strip";
+          prevUnit.insertBefore(stStrip, prevUnit.querySelector(".enemy-card-wrap"));
+        }
+        stStrip.innerHTML = "";
+        stStrip.appendChild(stFrag);
+      } else if (stStrip) {
+        stStrip.remove();
+      }
+
+      const cw = prevUnit.querySelector(".enemy-card-wrap");
+      if (cw) {
+        if (enemy.shakeNow) {
+          cw.classList.remove("shake");
+          void cw.offsetWidth;
+          cw.classList.add("shake");
+          enemy.shakeNow = false;
+        }
+        if (enemy.hurtNow) {
+          cw.classList.remove("hurt-flash");
+          void cw.offsetWidth;
+          cw.classList.add("hurt-flash");
+          enemy.hurtNow = false;
+        }
+        cw.classList.toggle("lunge", Boolean(enemy.attackingNow));
+      }
+
+      const dEl = prevUnit.querySelector(".enemy-dialog");
+      if (dEl) dEl.textContent = `"${enemy.dialog}"`;
+      const iEl = prevUnit.querySelector(".enemy-intent");
+      if (iEl) iEl.textContent = enemy.hp <= 0 ? "ded" : enemy.intentText;
+      desiredUnits.push(prevUnit);
+      return;
+    }
     const tmpl = ENEMY_TYPES[enemy.typeId] || { name: enemy.typeId, emoji: "💀", trait: "" };
     const enVars = getEnemyVariants(enemy);
     const unit = document.createElement("div");
@@ -6097,25 +7887,26 @@ function renderEnemies() {
 
     unit.appendChild(cardWrap);
 
-    loadArt(
-      enemy.image,
-      (workingUrl) => {
-        img.src = workingUrl;
-        imgClip.classList.remove("hidden");
-        fallback.classList.add("hidden");
-      },
-      false,
-      () => {
-        const fbImg = enemy.fallbackImage || tmpl.fallbackImage;
-        if (fbImg) {
-          loadArt(fbImg, (workingUrl) => {
-            img.src = workingUrl;
-            imgClip.classList.remove("hidden");
-            fallback.classList.add("hidden");
-          });
-        }
-      }
-    );
+    const eUrl = toWebpPath(enemy.image);
+    const fbRaw = enemy.fallbackImage || tmpl.fallbackImage;
+    const fbUrl = fbRaw ? toWebpPath(fbRaw) : "";
+    img.decoding = "sync";
+    const showImg = (url) => {
+      img.src = url;
+      imgClip.classList.remove("hidden");
+      fallback.classList.add("hidden");
+    };
+    if (resolvedImages.has(eUrl)) {
+      showImg(resolvedImages.get(eUrl));
+    } else if (!missingImages.has(eUrl)) {
+      loadArt(enemy.image, showImg, false, () => {
+        if (fbRaw) loadArt(fbRaw, showImg);
+      });
+    } else if (fbUrl && resolvedImages.has(fbUrl)) {
+      showImg(resolvedImages.get(fbUrl));
+    } else if (fbRaw && !missingImages.has(fbUrl)) {
+      loadArt(fbRaw, showImg);
+    }
 
     const dialog = document.createElement("div");
     dialog.className = "enemy-dialog";
@@ -6127,7 +7918,19 @@ function renderEnemies() {
     intent.textContent = enemy.hp <= 0 ? "ded" : enemy.intentText;
     unit.appendChild(intent);
 
-    els.enemiesRow.appendChild(unit);
+    unit.dataset.enemyUid = uidKey;
+    unit._boundEKey = eKey;
+    desiredUnits.push(unit);
+  });
+
+  const desiredSet = new Set(desiredUnits);
+  Array.from(els.enemiesRow.children).forEach((ch) => {
+    if (!desiredSet.has(ch)) ch.remove();
+  });
+  desiredUnits.forEach((u, idx) => {
+    if (els.enemiesRow.children[idx] !== u) {
+      els.enemiesRow.insertBefore(u, els.enemiesRow.children[idx] || null);
+    }
   });
 }
 
@@ -6140,17 +7943,29 @@ function renderRelicsBar() {
   }
   els.relicsBar.classList.remove("hidden");
   els.relicsBar.innerHTML = "";
+  const seen = new Set();
   p.relics.forEach((rid) => {
+    if (seen.has(rid)) return;
+    seen.add(rid);
     const r = RELIC_LIBRARY[rid];
     if (!r) return;
+    const cnt = countRelic(p, rid);
     const pill = document.createElement("div");
     pill.className = "relic-pill";
     if (r.devOnly) pill.classList.add("dev-relic");
+    else if (r.gunsmith) pill.classList.add("gunsmith-relic");
+    else if (r.merchant) pill.classList.add("merchant-relic");
     else if (r.boss) pill.classList.add("boss-relic");
     pill.textContent = r.name;
+    if (cnt > 1) {
+      const cntTag = document.createElement("span");
+      cntTag.className = "relic-count-tag";
+      cntTag.textContent = `x${cnt}`;
+      pill.appendChild(cntTag);
+    }
     const tip = document.createElement("span");
     tip.className = "status-tip";
-    tip.textContent = r.desc;
+    tip.textContent = cnt > 1 ? `${r.desc} (x${cnt} stacked!)` : r.desc;
     pill.appendChild(tip);
     els.relicsBar.appendChild(pill);
   });
@@ -6184,21 +7999,31 @@ function renderPlayerAvatar(p) {
   if (!els.playerAvatarBox || !p) return;
   const cls = CLASS_LIBRARY[p.classId || "goofball"] || CLASS_LIBRARY.goofball;
   const repTitle = getPlayerRepTitle(p);
-  els.playerClassName.textContent = cls.name.replace(/^The\s+/i, "");
-  if (els.playerPassiveTip) {
-    els.playerPassiveTip.textContent = `${cls.passiveName}: ${cls.passiveDesc} | Reputation: ${repTitle}`;
+  const isLitGod = repTitle === "god.";
+  if (typeof SFX !== "undefined" && SFX.setGodMode) {
+    SFX.setGodMode(isLitGod);
   }
-  els.playerAvatarBox.classList.toggle("av-poisoned", Boolean(p.statuses && p.statuses.poisoned > 0));
-  els.playerAvatarBox.classList.toggle("av-embarrassed", Boolean(p.statuses && p.statuses.embarrassed > 0));
-  els.playerAvatarBox.classList.toggle("av-lowhp", p.hp > 0 && p.hp <= p.maxHp * 0.3);
+  els.playerClassName.textContent = isLitGod ? "god." : cls.name.replace(/^The\s+/i, "");
+  if (els.playerPassiveTip) {
+    els.playerPassiveTip.textContent = isLitGod
+      ? "god."
+      : `${cls.passiveName}: ${cls.passiveDesc} | Reputation: ${repTitle}`;
+  }
+  els.playerAvatarBox.classList.toggle("av-literal-god", isLitGod);
+  els.playerAvatarBox.classList.toggle("av-poisoned", !isLitGod && Boolean(p.statuses && p.statuses.poisoned > 0));
+  els.playerAvatarBox.classList.toggle("av-embarrassed", !isLitGod && Boolean(p.statuses && p.statuses.embarrassed > 0));
+  els.playerAvatarBox.classList.toggle("av-lowhp", !isLitGod && p.hp > 0 && p.hp <= p.maxHp * 0.3);
+  els.playerAvatarFace.classList.toggle("is-god-crop", isLitGod);
 
-  if (els.playerAvatarFace.dataset.clsId !== cls.id) {
-    els.playerAvatarFace.dataset.clsId = cls.id;
-    els.playerAvatarFace.textContent = cls.emoji || "🤪";
-    if (cls.portrait) {
-      tryLoadOptionalArt(cls.portrait, (url) => {
-        if (els.playerAvatarFace.dataset.clsId === cls.id) {
-          els.playerAvatarFace.innerHTML = `<img src="${url}" alt="${cls.name}" />`;
+  const desiredKey = isLitGod ? "literal_god" : cls.id;
+  if (els.playerAvatarFace.dataset.clsId !== desiredKey) {
+    els.playerAvatarFace.dataset.clsId = desiredKey;
+    els.playerAvatarFace.textContent = isLitGod ? "☀️" : cls.emoji || "🤪";
+    const portraitPath = isLitGod ? "webp/enemy_god.webp" : cls.portrait;
+    if (portraitPath) {
+      tryLoadOptionalArt(portraitPath, (url) => {
+        if (els.playerAvatarFace.dataset.clsId === desiredKey) {
+          els.playerAvatarFace.innerHTML = `<img src="${url}" alt="${isLitGod ? "god." : cls.name}" />`;
         }
       });
     }
@@ -6217,13 +8042,63 @@ function render() {
   renderHistoryLog();
 
   const inNode = Boolean(
-    state.pendingClassPick || state.pendingShop || state.pendingCampfire || state.pendingEvent
+    state.pendingClassPick || state.pendingShop || state.pendingGunsmith || state.pendingCampfire || state.pendingEvent
   );
   const hideCombatUi = inNode || Boolean(state.pendingPath) || Boolean(state.onTitleScreen);
   els.enemiesRow.classList.toggle("hidden", hideCombatUi);
   els.arenaNode.classList.toggle("hidden", !inNode || Boolean(state.onTitleScreen));
   els.handScroll.classList.toggle("hidden", hideCombatUi);
   els.endTurnBtn.classList.toggle("hidden", hideCombatUi);
+
+  const escBar = document.getElementById("merchant-escape-bar");
+  if (escBar) {
+    const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
+    const inMerch =
+      Boolean(state.isMerchantFight || state.isGunsmithFight) &&
+      !state.gameOver &&
+      !state.busy &&
+      Array.isArray(state.merchantParticipants) &&
+      state.merchantParticipants.includes(myIdx) &&
+      p.hp > 0;
+    escBar.classList.toggle("hidden", !inMerch);
+    if (inMerch) {
+      escBar.innerHTML = "";
+      const hasSmoke = p.hand.some((c) => ["smoke_grenade", "flashbang", "fire_extinguisher"].includes(c.id));
+      const doEsc = (method) => {
+        if (net.mode === "client") sendClientAction({ action: "merchantEscape", method });
+        else applyMerchantEscape(myIdx, method);
+      };
+      const lbl = document.createElement("span");
+      lbl.textContent = "ESCAPE:";
+      escBar.appendChild(lbl);
+      const bRun = document.createElement("button");
+      bRun.className = "dev-mini-btn";
+      bRun.textContent = "Sprint (55% / 100% stunned)";
+      bRun.disabled = !isMyTurn();
+      bRun.onclick = () => doEsc("run");
+      const bBribe = document.createElement("button");
+      bBribe.className = "dev-mini-btn dev-btn-blue";
+      bBribe.textContent = "Toss 40$ Decoy";
+      bBribe.disabled = !isMyTurn() || p.bux < 40;
+      bBribe.onclick = () => doEsc("bribe");
+      const bTalk = document.createElement("button");
+      bTalk.className = "dev-mini-btn dev-btn-green";
+      bTalk.textContent = p.classId === "scammer" ? "Smooth-Talk (70%)" : "Smooth-Talk (40%)";
+      bTalk.disabled = !isMyTurn();
+      bTalk.onclick = () => doEsc("talk");
+      escBar.appendChild(bRun);
+      escBar.appendChild(bBribe);
+      escBar.appendChild(bTalk);
+      if (hasSmoke) {
+        const bSmoke = document.createElement("button");
+        bSmoke.className = "dev-mini-btn dev-btn-muted";
+        bSmoke.textContent = "Smoke Out (100%)";
+        bSmoke.disabled = !isMyTurn();
+        bSmoke.onclick = () => doEsc("smoke");
+        escBar.appendChild(bSmoke);
+      }
+    }
+  }
 
   if (els.mapBtn) {
     const canShowMap = Boolean(state.stageMap) && !state.pendingClassPick && !state.onTitleScreen;
@@ -6258,23 +8133,77 @@ function render() {
   els.endTurnBtn.disabled = !myTurnNow;
   els.endTurnBtn.textContent = myTurnNow || net.mode === "solo" ? "END TURN" : `WAIT (${curTurnPlayer ? curTurnPlayer.name : "..."})`;
 
-  const hpPct = Math.max(0, (p.hp / p.maxHp) * 100);
+  const hpPct = Math.max(0, (p.hp / Math.max(1, p.maxHp)) * 100);
+  const maxE = getEffectiveMaxEnergy(p);
   els.playerHpFill.style.width = `${hpPct}%`;
-  els.playerHpText.textContent = `${p.hp}/${p.maxHp}`;
-  els.playerBlock.textContent = p.block;
-  els.playerBux.textContent = p.bux;
+  els.playerHpText.textContent = `${fmtBigNum(p.hp)}/${fmtBigNum(p.maxHp)}`;
+  els.playerHpText.title = `${p.hp.toLocaleString()} / ${p.maxHp.toLocaleString()}`;
+  els.playerBlock.textContent = fmtBigNum(p.block);
+  els.playerBlock.title = p.block.toLocaleString();
+  els.playerBux.textContent = fmtBigNum(p.bux);
+  els.playerBux.title = p.bux.toLocaleString();
 
   els.playerStatuses.innerHTML = "";
   els.playerStatuses.appendChild(buildStatusTags(p.statuses, { fightPowers: p.fightPowers }));
 
-  els.drawCount.textContent = p.drawPile.length;
-  els.discardCount.textContent = p.discardPile.length;
-  els.deckCount.textContent = p.masterDeck.length + (p.hasGun ? 1 : 0);
-  els.energyNum.textContent = p.energy;
-  els.maxEnergyNum.textContent = getEffectiveMaxEnergy(p);
+  els.drawCount.textContent = fmtBigNum(p.drawPile.length);
+  els.discardCount.textContent = fmtBigNum(p.discardPile.length);
+  els.deckCount.textContent = fmtBigNum(p.masterDeck.length + (p.hasGun ? 1 : 0));
+  els.energyNum.textContent = fmtBigNum(p.energy);
+  els.energyNum.title = p.energy.toLocaleString();
+  els.maxEnergyNum.textContent = fmtBigNum(maxE);
+  els.maxEnergyNum.title = maxE.toLocaleString();
+  const handSizeEl = document.getElementById("hand-size-text");
+  if (handSizeEl) {
+    const slotsUsed = getHandSlotsUsed(p);
+    handSizeEl.textContent = `${slotsUsed}/${getMaxHandSize(p)}`;
+    handSizeEl.title = `${p.hand.length} card(s) using ${slotsUsed}/${getMaxHandSize(p)} hand slots (guns use 2 unless grip-upgraded)`;
+  }
+
+  const merchBar = document.getElementById("merchant-choice-bar");
+  if (merchBar) {
+    const myIdx = net.mode === "solo" ? 0 : net.myPlayerIdx;
+    const showMerchBar =
+      net.mode !== "solo" &&
+      Boolean(state.isMerchantFight || state.isGunsmithFight) &&
+      Array.isArray(state.merchantParticipants) &&
+      !state.merchantParticipants.includes(myIdx) &&
+      p.hp > 0 &&
+      !p.disconnected &&
+      !state.gameOver;
+    merchBar.classList.toggle("hidden", !showMerchBar);
+    if (showMerchBar) {
+      const isSpec = Boolean(state.merchantSpectators && state.merchantSpectators[myIdx]);
+      merchBar.innerHTML = "";
+      const txt = document.createElement("span");
+      txt.textContent = isSpec
+        ? "Spectating the Merchant fight!"
+        : "Teammate punched THE COLES MERCHANT!";
+      merchBar.appendChild(txt);
+
+      const joinBtn = document.createElement("button");
+      joinBtn.className = "dev-mini-btn dev-btn-red";
+      joinBtn.textContent = isSpec ? "JUMP IN 🔫" : "JOIN FIGHT 🔫";
+      joinBtn.onclick = () => {
+        if (net.mode === "client") sendClientAction({ action: "merchantJoin" });
+        else applyMerchantJoin(myIdx);
+      };
+      merchBar.appendChild(joinBtn);
+
+      if (!isSpec) {
+        const specBtn = document.createElement("button");
+        specBtn.className = "dev-mini-btn dev-btn-muted";
+        specBtn.textContent = "SPECTATE 👀";
+        specBtn.onclick = () => {
+          if (net.mode === "client") sendClientAction({ action: "merchantSpectate" });
+          else applyMerchantSpectate(myIdx);
+        };
+        merchBar.appendChild(specBtn);
+      }
+    }
+  }
 
   if (!hideCombatUi) {
-    els.hand.innerHTML = "";
     els.hand.classList.toggle("not-my-turn", !myTurnNow && net.mode !== "solo");
     const count = handPlayer.hand.length;
     const availW = Math.max(320, (els.handScroll.clientWidth || window.innerWidth) - 48);
@@ -6284,11 +8213,125 @@ function render() {
     els.hand.style.setProperty("--hand-gap", `${handGap}px`);
     const mid = (count - 1) / 2;
     const tiltStep = count <= 5 ? 2.1 : Math.max(0.45, 7 / count);
+    const ownerIdx = displayedPlayerIdx();
+    const watchingOther = net.mode !== "solo" && ownerIdx !== net.myPlayerIdx;
+    const notTurnNow = !isMyTurn();
+    const existingByUid = new Map();
+    Array.from(els.hand.children).forEach((ch) => {
+      if (ch.dataset && ch.dataset.cardUid) existingByUid.set(ch.dataset.cardUid, ch);
+    });
+    const desiredEls = [];
+    const gunsList = ensurePlayerGuns(handPlayer);
+    const targetNow = getTargetEnemy();
+
     handPlayer.hand.forEach((cardObj, idx) => {
       const dist = idx - mid;
+      const tiltDeg = dist * tiltStep;
       const arcY = Math.round(Math.min(22, dist * dist * (count <= 6 ? 2.4 : 0.9)));
-      els.hand.appendChild(buildCardElement(cardObj, idx, false, dist * tiltStep, handPlayer, arcY));
+      const def = CARD_LIBRARY[cardObj.id];
+      const imgPath = def.getImage ? def.getImage(handPlayer, cardObj) : def.image;
+      const webpKey = imgPath ? toWebpPath(imgPath) : "";
+      const cardGun = (cardObj.id === "gun" || cardObj.id === "gun_mag") ? getGunForCard(handPlayer, cardObj) : null;
+      const gunKey = cardGun
+        ? `${cardGun.id}|${cardGun.grip ? 1 : 0}|${cardGun.hasMag ? 1 : 0}|${cardGun.bullets}|${cardGun.magNormal}|${cardGun.magBlue}|${cardGun.bulletDmgTier || 0}|${(cardGun.bluePositions || []).join(",")}`
+        : "";
+      const uidKey = String(cardObj.uid);
+      const prevEl = existingByUid.get(uidKey);
+
+      if (
+        prevEl &&
+        prevEl._boundWebpKey === webpKey &&
+        prevEl._boundLevel === (cardObj.level || 1) &&
+        prevEl._boundOwnerIdx === ownerIdx &&
+        prevEl._boundGunKey === gunKey
+      ) {
+        prevEl.style.setProperty("--tilt", `${tiltDeg}deg`);
+        prevEl.style.setProperty("--arc-y", `${arcY}px`);
+        prevEl.dataset.handIdx = String(idx);
+        prevEl._cardObj = cardObj;
+        prevEl._ownerRef = handPlayer;
+
+        const cost = getEffectiveCardCost(handPlayer, cardObj);
+        const cantAfford = handPlayer.energy < cost;
+        const gunSpent = cardObj.id === "gun" && cardGun && cardGun.firedThisTurn && !hasRelic(handPlayer, "instaloader") && !hasRelic(handPlayer, "dual_wield_god");
+        const ammoBlocked =
+          (cardObj.id === "gun_ammo" || cardObj.id === "gun_ammo_blue") &&
+          (gunsList.length === 0 ||
+            !gunsList.some((g) => {
+              const isBlue = cardObj.id === "gun_ammo_blue";
+              if (g.hasMag) return isBlue ? g.magBlue < g.maxBlue : g.magNormal < g.maxBullets;
+              if (isBlue) return g.bluePositions.length < g.maxBlue && g.bullets < 6;
+              return g.bullets < 6;
+            }));
+
+        prevEl.classList.toggle("not-your-turn", notTurnNow);
+        prevEl.classList.toggle("unplayable", !notTurnNow && (cantAfford || gunSpent || ammoBlocked));
+        prevEl.classList.toggle("playable", !notTurnNow && !(cantAfford || gunSpent || ammoBlocked) && !watchingOther);
+        prevEl.classList.toggle("view-only", watchingOther);
+        prevEl.classList.toggle("is-god-card", isLiteralGodPlayer(handPlayer));
+
+        const floatCost = prevEl.querySelector(".card-cost-float");
+        if (floatCost) {
+          floatCost.textContent = cost;
+          floatCost.classList.toggle("cost-free", cost < def.cost);
+        }
+
+        const badgeStrip = prevEl.querySelector(".card-mini-badges");
+        if (badgeStrip) {
+          const miniBadges = buildCardBadges(cardObj, handPlayer, false);
+          const bKey = miniBadges.map((b) => `${b.cls}:${b.text}`).join("|");
+          if (badgeStrip.dataset.bKey !== bKey) {
+            badgeStrip.dataset.bKey = bKey;
+            badgeStrip.innerHTML = "";
+            miniBadges.forEach((b) => {
+              const pill = document.createElement("span");
+              pill.className = `cmb-pill ${b.cls}`;
+              pill.textContent = b.text;
+              badgeStrip.appendChild(pill);
+            });
+          }
+        }
+
+        const throwBtn = prevEl.querySelector(".throw-gun-btn");
+        if (throwBtn && !watchingOther) {
+          throwBtn.textContent = `throw gun (${previewAtk(handPlayer, 3, targetNow, false).val} dmg)`;
+          throwBtn.onclick = (e) => throwGun(idx, e);
+        }
+
+        if (!watchingOther) {
+          prevEl.onclick = (e) => playCard(idx, e);
+          prevEl.onmouseenter = () => {
+            emitHover({ scope: "hand", cardId: cardObj.id, level: cardObj.level || 1, index: idx });
+            previewHoverTarget(cardObj, handPlayer);
+            onHoverCardReaction(cardObj, handPlayer);
+          };
+          prevEl.onmouseleave = () => {
+            emitHover(null);
+            previewHoverTarget(null, null);
+          };
+        }
+        desiredEls.push(prevEl);
+      } else {
+        const fresh = buildCardElement(cardObj, idx, false, tiltDeg, handPlayer, arcY);
+        fresh.dataset.cardUid = uidKey;
+        fresh._boundWebpKey = webpKey;
+        fresh._boundLevel = cardObj.level || 1;
+        fresh._boundOwnerIdx = ownerIdx;
+        fresh._boundGunKey = gunKey;
+        desiredEls.push(fresh);
+      }
     });
+
+    const desiredSet = new Set(desiredEls);
+    Array.from(els.hand.children).forEach((ch) => {
+      if (!desiredSet.has(ch)) ch.remove();
+    });
+    desiredEls.forEach((el, idx) => {
+      if (els.hand.children[idx] !== el) {
+        els.hand.insertBefore(el, els.hand.children[idx] || null);
+      }
+    });
+    refreshHandCardTexts();
   }
 
   renderRemoteHovers();
@@ -6365,6 +8408,18 @@ window.addEventListener("keydown", (e) => {
 
   if (typeof isDevModalOpen === "function" && isDevModalOpen()) return;
 
+  if ((e.key === "c" || e.key === "C") && !state.pendingClassPick && !state.onTitleScreen && !net.inLobby) {
+    e.preventDefault();
+    if (typeof showStatsModal === "function") showStatsModal();
+    return;
+  }
+
+  if ((e.key === "t" || e.key === "T") && !state.pendingClassPick && !state.onTitleScreen && !net.inLobby) {
+    e.preventDefault();
+    if (typeof showTauntModal === "function") showTauntModal();
+    return;
+  }
+
   if ((e.key === "m" || e.key === "M") && state.stageMap && !state.pendingClassPick && !state.onTitleScreen && !net.inLobby) {
     e.preventDefault();
     toggleMapOverlay();
@@ -6375,7 +8430,7 @@ window.addEventListener("keydown", (e) => {
   if (els.mapOverlay && !els.mapOverlay.classList.contains("hidden")) return;
 
   const inNode = Boolean(
-    state.pendingClassPick || state.pendingPath || state.pendingShop || state.pendingCampfire || state.pendingEvent
+    state.pendingClassPick || state.pendingPath || state.pendingShop || state.pendingGunsmith || state.pendingCampfire || state.pendingEvent
   );
   if (inNode) return;
 
@@ -6420,6 +8475,23 @@ if (els.hudMenuBtn) {
     e.stopPropagation();
     playSfx("card", false);
     if (els.hudMenuPop) els.hudMenuPop.classList.toggle("hidden");
+  };
+}
+
+const statsBtnEl = document.getElementById("stats-btn");
+if (statsBtnEl) {
+  statsBtnEl.onclick = () => {
+    playSfx("card", false);
+    closeHudMenu();
+    showStatsModal();
+  };
+}
+
+const tauntBtnEl = document.getElementById("taunt-btn");
+if (tauntBtnEl) {
+  tauntBtnEl.onclick = () => {
+    playSfx("card", false);
+    showTauntModal();
   };
 }
 

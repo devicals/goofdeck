@@ -1,5 +1,6 @@
 script.py
 webp.py
-debug.py
-debug.json
+debug-a.py
+debug-b.py
+cards.py
 log.txt

@@ -52,6 +52,81 @@ const SFX = (() => {
   let activeFetches = 0;
   let ctx = null;
   let masterVolume = 0.5;
+  let godMode = false;
+  let dryBus = null;
+  let wetBus = null;
+  let reverbNode = null;
+  let reverbFilter = null;
+  let outComp = null;
+
+  function makeImpulseResponse(c, seconds = 2.6, decay = 2.8) {
+    const len = Math.max(1, Math.floor(c.sampleRate * seconds));
+    const buf = c.createBuffer(2, len, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        const env = Math.pow(1 - i / len, decay);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+    }
+    return buf;
+  }
+
+  let wetDelay = null;
+  let wetHighpass = null;
+
+  function ensureAudioBuses(c) {
+    if (dryBus) return;
+    dryBus = c.createGain();
+    dryBus.gain.value = 1;
+    dryBus.connect(c.destination);
+
+    wetDelay = c.createDelay(0.1);
+    wetDelay.delayTime.value = 0.016;
+
+    wetHighpass = c.createBiquadFilter();
+    wetHighpass.type = "highpass";
+    wetHighpass.frequency.value = 200;
+
+    reverbNode = c.createConvolver();
+    reverbNode.buffer = makeImpulseResponse(c, 1.45, 3.2);
+
+    reverbFilter = c.createBiquadFilter();
+    reverbFilter.type = "lowpass";
+    reverbFilter.frequency.value = 2600;
+
+    outComp = c.createDynamicsCompressor();
+    outComp.threshold.value = -14;
+    outComp.knee.value = 12;
+    outComp.ratio.value = 4;
+    outComp.attack.value = 0.003;
+    outComp.release.value = 0.12;
+
+    wetBus = c.createGain();
+    wetBus.gain.value = godMode ? 0.48 : 0;
+
+    wetDelay.connect(wetHighpass);
+    wetHighpass.connect(reverbNode);
+    reverbNode.connect(reverbFilter);
+    reverbFilter.connect(outComp);
+    outComp.connect(wetBus);
+    wetBus.connect(c.destination);
+  }
+
+  function routeOut(c, node) {
+    ensureAudioBuses(c);
+    node.connect(dryBus);
+    if (godMode && wetDelay) {
+      node.connect(wetDelay);
+    }
+  }
+
+  function applyGodBusMix() {
+    if (!ctx || !wetBus || !dryBus) return;
+    const t = ctx.currentTime;
+    dryBus.gain.setTargetAtTime(1, t, 0.015);
+    wetBus.gain.setTargetAtTime(godMode ? 0.48 : 0, t, 0.03);
+  }
 
   function scaledGain(baseVol) {
     if (masterVolume <= 0) return 0;
@@ -116,11 +191,14 @@ const SFX = (() => {
     if (!c || !buf || masterVolume <= 0) return;
     const src = c.createBufferSource();
     src.buffer = buf;
+    if (godMode && (name === "bang" || name === "vine_boom" || name === "shatter" || name === "lose")) {
+      src.playbackRate.value = 0.94;
+    }
     const gain = c.createGain();
     const baseVol = VOLUMES[name] !== undefined ? VOLUMES[name] : 0.6;
     gain.gain.value = scaledGain(baseVol);
     src.connect(gain);
-    gain.connect(c.destination);
+    routeOut(c, gain);
     src.start(0, trimOffsets[name] || 0);
   }
 
@@ -150,7 +228,7 @@ const SFX = (() => {
     g.gain.setValueAtTime(peak, c.currentTime);
     g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + duration);
     node.connect(g);
-    g.connect(c.destination);
+    routeOut(c, g);
     src.start(c.currentTime);
   }
 
@@ -172,7 +250,7 @@ const SFX = (() => {
       gain.gain.exponentialRampToValueAtTime(peak, now + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
       osc.connect(gain);
-      gain.connect(c.destination);
+      routeOut(c, gain);
       osc.start(now);
       osc.stop(now + 0.15);
       return;
@@ -189,7 +267,7 @@ const SFX = (() => {
       g.gain.setValueAtTime(peak, now);
       g.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
       osc.connect(g);
-      g.connect(c.destination);
+      routeOut(c, g);
       osc.start(now);
       osc.stop(now + 0.54);
       playNoiseBurst(c, 0.18, peak * 0.4, 320);
@@ -216,7 +294,7 @@ const SFX = (() => {
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
         osc.connect(filt);
         filt.connect(g);
-        g.connect(c.destination);
+        routeOut(c, g);
         osc.start(t);
         osc.stop(t + dur + 0.02);
       });
@@ -241,7 +319,7 @@ const SFX = (() => {
         g.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
         osc.connect(bp);
         bp.connect(g);
-        g.connect(c.destination);
+        routeOut(c, g);
         osc.start(now);
         osc.stop(now + 0.22);
       });
@@ -261,7 +339,7 @@ const SFX = (() => {
         g.gain.setValueAtTime(peak * 0.35, t);
         g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
         osc.connect(g);
-        g.connect(c.destination);
+        routeOut(c, g);
         osc.start(t);
         osc.stop(t + 0.13);
       });
@@ -280,7 +358,7 @@ const SFX = (() => {
         g.gain.setValueAtTime(peak, t);
         g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
         osc.connect(g);
-        g.connect(c.destination);
+        routeOut(c, g);
         osc.start(t);
         osc.stop(t + 0.24);
       });
@@ -343,7 +421,7 @@ const SFX = (() => {
   }
 
   function pumpSoundQueue() {
-    while (activeFetches < 4 && preloadQueue.length > 0) {
+    while (activeFetches < 2 && preloadQueue.length > 0) {
       const next = preloadQueue.shift();
       fetchSound(next, false);
     }
@@ -352,6 +430,7 @@ const SFX = (() => {
   function unlockAll() {
     const c = getCtx();
     if (!c) return;
+    ensureAudioBuses(c);
     SOUND_NAMES.forEach((name) => {
       if (rawBytes[name]) decodeOne(name, false);
     });
@@ -359,7 +438,7 @@ const SFX = (() => {
 
   window.addEventListener("pointerdown", unlockAll, { once: true });
   window.addEventListener("keydown", unlockAll, { once: true });
-  setTimeout(pumpSoundQueue, 250);
+  setTimeout(pumpSoundQueue, 1500);
 
   return {
     setVolume(v) {
@@ -369,6 +448,17 @@ const SFX = (() => {
 
     getVolume() {
       return masterVolume;
+    },
+
+    setGodMode(active) {
+      const next = Boolean(active);
+      if (next === godMode) return;
+      godMode = next;
+      applyGodBusMix();
+    },
+
+    isGodMode() {
+      return godMode;
     },
 
     play(rawName) {

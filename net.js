@@ -150,6 +150,7 @@ function renderRemoteHovers() {
     !state.pendingClassPick &&
     !state.pendingPath &&
     !state.pendingShop &&
+    !state.pendingGunsmith &&
     !state.pendingCampfire &&
     !state.pendingEvent &&
     !state.gameOver;
@@ -271,6 +272,21 @@ function getSnapshot() {
     wave: state.wave,
     fightsWon: state.fightsWon,
     nodeType: state.nodeType,
+    nodeRisk: state.nodeRisk || "normal",
+    isMerchantFight: Boolean(state.isMerchantFight),
+    isGunsmithFight: Boolean(state.isGunsmithFight),
+    merchantDefeated: Boolean(state.merchantDefeated),
+    merchantGrudge: state.merchantGrudge || {},
+    gunsmithDefeated: Boolean(state.gunsmithDefeated),
+    foughtSuperBoss: Boolean(state.foughtSuperBoss),
+    merchantRevived: state.merchantRevived || 0,
+    gunsmithRevived: state.gunsmithRevived || 0,
+    stageAnomaly: state.stageAnomaly || "none",
+    gunsmithGrudge: state.gunsmithGrudge || {},
+    merchantParticipants: Array.isArray(state.merchantParticipants) ? state.merchantParticipants : null,
+    merchantSpectators: state.merchantSpectators || {},
+    lastEventId: state.lastEventId || null,
+    lastRelicEligible: Array.isArray(state.lastRelicEligible) ? state.lastRelicEligible : null,
     endlessMode: Boolean(state.endlessMode),
     stageMap: state.stageMap,
     enemies: state.enemies,
@@ -284,6 +300,8 @@ function getSnapshot() {
     pendingReward: state.pendingReward,
     pendingPath: state.pendingPath,
     pendingShop: state.pendingShop,
+    pendingGunsmith: state.pendingGunsmith || null,
+    pendingGunPick: state.pendingGunPick || null,
     pendingCampfire: state.pendingCampfire,
     pendingEvent: state.pendingEvent,
     pendingVictory: state.pendingVictory || null,
@@ -313,6 +331,21 @@ function applySnapshot(snap) {
   state.wave = snap.wave;
   state.fightsWon = snap.fightsWon || 0;
   state.nodeType = snap.nodeType || "fight";
+  state.nodeRisk = snap.nodeRisk || "normal";
+  state.isMerchantFight = Boolean(snap.isMerchantFight);
+  state.isGunsmithFight = Boolean(snap.isGunsmithFight);
+  state.merchantDefeated = Boolean(snap.merchantDefeated);
+  state.merchantGrudge = snap.merchantGrudge || {};
+  state.gunsmithDefeated = Boolean(snap.gunsmithDefeated);
+  state.foughtSuperBoss = Boolean(snap.foughtSuperBoss);
+  state.merchantRevived = snap.merchantRevived || 0;
+  state.gunsmithRevived = snap.gunsmithRevived || 0;
+  state.stageAnomaly = snap.stageAnomaly || "none";
+  state.gunsmithGrudge = snap.gunsmithGrudge || {};
+  state.merchantParticipants = Array.isArray(snap.merchantParticipants) ? snap.merchantParticipants : null;
+  state.merchantSpectators = snap.merchantSpectators || {};
+  state.lastEventId = snap.lastEventId || null;
+  state.lastRelicEligible = Array.isArray(snap.lastRelicEligible) ? snap.lastRelicEligible : null;
   state.endlessMode = Boolean(snap.endlessMode);
   state.stageMap = snap.stageMap || null;
   state.enemies = snap.enemies;
@@ -326,6 +359,8 @@ function applySnapshot(snap) {
   state.pendingReward = snap.pendingReward;
   state.pendingPath = snap.pendingPath;
   state.pendingShop = snap.pendingShop;
+  state.pendingGunsmith = snap.pendingGunsmith || null;
+  state.pendingGunPick = snap.pendingGunPick || null;
   state.pendingCampfire = snap.pendingCampfire;
   state.pendingEvent = snap.pendingEvent;
   state.pendingVictory = snap.pendingVictory || null;
@@ -383,6 +418,11 @@ function syncModalsFromState() {
     return;
   }
 
+  if (state.pendingGunPick) {
+    showGunPickModal();
+    return;
+  }
+
   if (state.pendingTape) {
     const canPick = net.mode === "solo" || state.pendingTape.playerIdx === net.myPlayerIdx;
     openDuctTapeModal(
@@ -406,23 +446,12 @@ function syncModalsFromState() {
   }
 
   if (state.pendingRelicPick) {
-    const canPick = net.mode === "solo" || state.pendingRelicPick.playerIdx === net.myPlayerIdx;
-    showRelicPickModal(
-      state.players[state.pendingRelicPick.playerIdx],
-      state.pendingRelicPick.choices,
-      state.pendingRelicPick.isBoss,
-      canPick
-    );
+    showRelicPickModal();
     return;
   }
 
   if (state.pendingReward) {
-    const canPick = net.mode === "solo" || state.pendingReward.playerIdx === net.myPlayerIdx;
-    showRewardModal(
-      state.players[state.pendingReward.playerIdx],
-      state.pendingReward.choices,
-      canPick
-    );
+    showRewardModal();
     return;
   }
 
@@ -433,6 +462,11 @@ function syncModalsFromState() {
 
   if (state.pendingShop) {
     showShopModal();
+    return;
+  }
+
+  if (state.pendingGunsmith) {
+    showGunsmithModal();
     return;
   }
 
@@ -638,6 +672,10 @@ function unblockDisconnectedPlayer(playerIdx) {
     checkShopComplete();
     return;
   }
+  if (state.pendingGunsmith) {
+    checkGunsmithComplete();
+    return;
+  }
   if (state.pendingCampfire) {
     checkCampfireComplete();
     return;
@@ -653,8 +691,17 @@ function unblockDisconnectedPlayer(playerIdx) {
     return;
   }
 
+  if ((state.isMerchantFight || state.isGunsmithFight) && typeof battlePlayers === "function" && battlePlayers().length === 0) {
+    if (typeof endMerchantFightToMap === "function") endMerchantFightToMap("merchant fighters disconnected - brawl ended!");
+    return;
+  }
+
   if (state.pendingSupportPick && state.pendingSupportPick.playerIdx === playerIdx) {
     state.pendingSupportPick = null;
+  }
+
+  if (state.pendingGunPick && state.pendingGunPick.playerIdx === playerIdx) {
+    state.pendingGunPick = null;
   }
 
   if (state.pendingTape && state.pendingTape.playerIdx === playerIdx) {
@@ -665,14 +712,30 @@ function unblockDisconnectedPlayer(playerIdx) {
     state.pendingAllyPick = null;
   }
 
-  if (state.pendingRelicPick && state.pendingRelicPick.playerIdx === playerIdx) {
-    startRelicQueue(playerIdx + 1, state.pendingRelicPick.isBoss);
-    return;
+  if (state.pendingRelicPick) {
+    if (state.pendingRelicPick.shared) {
+      if (state.pendingRelicPick.picks) delete state.pendingRelicPick.picks[playerIdx];
+      if (state.pendingRelicPick.confirmed) delete state.pendingRelicPick.confirmed[playerIdx];
+      checkSharedRelicComplete();
+      return;
+    }
+    if (state.pendingRelicPick.playerIdx === playerIdx) {
+      startRelicQueue(playerIdx + 1, state.pendingRelicPick.isBoss, Boolean(state.pendingRelicPick.isMerchant));
+      return;
+    }
   }
 
-  if (state.pendingReward && state.pendingReward.playerIdx === playerIdx) {
-    advanceRewardTurn();
-    return;
+  if (state.pendingReward) {
+    if (state.pendingReward.shared) {
+      if (state.pendingReward.picks) delete state.pendingReward.picks[playerIdx];
+      if (state.pendingReward.confirmed) delete state.pendingReward.confirmed[playerIdx];
+      checkSharedRewardComplete();
+      return;
+    }
+    if (state.pendingReward.playerIdx === playerIdx) {
+      advanceRewardTurn();
+      return;
+    }
   }
 
   if (state.activePlayerIdx === playerIdx) {
@@ -1310,6 +1373,66 @@ function handleOnlineClientAction(playerIdx, data) {
     return;
   }
 
+  if (data.action === "confirmPath") {
+    applyPathConfirm(playerIdx);
+    return;
+  }
+
+  if (data.action === "confirmSurrender") {
+    applySurrenderConfirm(playerIdx);
+    return;
+  }
+
+  if (data.action === "pickRelicSlot") {
+    applySharedRelicPick(playerIdx, data.slot);
+    return;
+  }
+
+  if (data.action === "confirmRelic") {
+    applySharedRelicConfirm(playerIdx);
+    return;
+  }
+
+  if (data.action === "pickRewardSlot") {
+    applySharedRewardPick(playerIdx, data.slot);
+    return;
+  }
+
+  if (data.action === "confirmReward") {
+    applySharedRewardConfirm(playerIdx);
+    return;
+  }
+
+  if (data.action === "gunsmithBuy") {
+    applyGunsmithUpgrade(playerIdx, data.gunIdx, data.upgradeId);
+    return;
+  }
+
+  if (data.action === "gunsmithLeave") {
+    applyGunsmithLeave(playerIdx);
+    return;
+  }
+
+  if (data.action === "gunsmithFight") {
+    if (typeof applyGunsmithFight === "function") applyGunsmithFight(playerIdx);
+    return;
+  }
+
+  if (data.action === "blackMagicRevive") {
+    if (typeof applyBlackMagicRevive === "function") applyBlackMagicRevive(playerIdx, data.target, false);
+    return;
+  }
+
+  if (data.action === "pickGunTarget") {
+    applyGunAmmoPick(playerIdx, data.gunIdx);
+    return;
+  }
+
+  if (data.action === "cancelGunPick") {
+    if (typeof cancelGunAmmoPick === "function") cancelGunAmmoPick(playerIdx);
+    return;
+  }
+
   if (data.action === "shopBuyCard") {
     applyShopBuyCard(playerIdx, data.slotIdx);
     return;
@@ -1325,6 +1448,11 @@ function handleOnlineClientAction(playerIdx, data) {
     return;
   }
 
+  if (data.action === "shopMaxHp") {
+    applyShopMaxHp(playerIdx);
+    return;
+  }
+
   if (data.action === "shopRemoveCard") {
     applyShopRemoveCard(playerIdx, data.deckIdx);
     return;
@@ -1337,6 +1465,31 @@ function handleOnlineClientAction(playerIdx, data) {
 
   if (data.action === "shopLeave") {
     applyShopLeave(playerIdx);
+    return;
+  }
+
+  if (data.action === "shopFightMerchant") {
+    applyShopFightMerchant(playerIdx);
+    return;
+  }
+
+  if (data.action === "merchantJoin") {
+    if (typeof applyMerchantJoin === "function") applyMerchantJoin(playerIdx);
+    return;
+  }
+
+  if (data.action === "merchantSpectate") {
+    if (typeof applyMerchantSpectate === "function") applyMerchantSpectate(playerIdx);
+    return;
+  }
+
+  if (data.action === "merchantEscape") {
+    if (typeof applyMerchantEscape === "function") applyMerchantEscape(playerIdx, data.method);
+    return;
+  }
+
+  if (data.action === "playerSay") {
+    if (typeof applyPlayerSay === "function") applyPlayerSay(playerIdx, data.mode, data.presetIdx !== undefined ? data.presetIdx : -1);
     return;
   }
 
@@ -1460,8 +1613,19 @@ function returnToLobby() {
   state.pendingReward = null;
   state.pendingPath = null;
   state.pendingShop = null;
+  state.pendingGunsmith = null;
+  state.pendingGunPick = null;
   state.pendingCampfire = null;
   state.pendingEvent = null;
+  state.pendingSupportPick = null;
+  state.pendingSurrender = null;
+  state.pendingVictory = null;
+  state.isMerchantFight = false;
+  state.isGunsmithFight = false;
+  state.merchantParticipants = null;
+  state.merchantSpectators = {};
+  state.lastRelicEligible = null;
+  state.nodeRisk = "normal";
   state.gameOver = null;
   log("host returned to lobby (waiting to start...)");
   syncOnline();
@@ -1731,7 +1895,7 @@ function showOnlineModal() {
       net.resumeRoster.forEach((r) => {
         const row = document.createElement("div");
         row.className = `resume-row ${r.kicked ? "is-kicked" : r.present ? "is-present" : "is-waiting"}`;
-        row.innerHTML = `<div class="resume-row-info"><span class="resume-state-badge">${r.isHost ? "HOST" : r.kicked ? "KICKED" : r.present ? "READY" : "WAITING..."}</span><span>${r.name}</span></div>`;
+        row.innerHTML = `<div class="resume-row-info"><span class="resume-state-badge">${r.isHost ? "HOST" : r.kicked ? "KICKED" : r.present ? "READY" : "WAITING..."}</span><span>${escapeHtml(r.name)}</span></div>`;
         rosterDiv.appendChild(row);
       });
       els.modalCustom.appendChild(rosterDiv);
